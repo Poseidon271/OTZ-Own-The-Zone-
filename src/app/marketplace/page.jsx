@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useCallback, Suspense } from "react";
+import React, { useState, useMemo, useCallback, useSyncExternalStore, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import Navbar from "@/components/Navbar";
@@ -28,7 +28,7 @@ import {
   Search,
   SlidersHorizontal,
   X,
-  ArrowUpDown,
+  ChevronDown,
   ChevronRight,
   RotateCcw,
   Bookmark,
@@ -46,10 +46,24 @@ const INITIAL_FILTERS = {
   verifiedOnly: false,
 };
 
+const DESKTOP_MQ = "(min-width: 768px)";
+const subscribeDesktopMq = (callback) => {
+  const mql = window.matchMedia(DESKTOP_MQ);
+  mql.addEventListener("change", callback);
+  return () => mql.removeEventListener("change", callback);
+};
+const getDesktopMqSnapshot = () => window.matchMedia(DESKTOP_MQ).matches;
+const getDesktopMqServerSnapshot = () => false;
+
 function MarketplaceDiscoveryContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { cartCount, setIsBagOpen } = useBag();
+  const isDesktopViewport = useSyncExternalStore(
+    subscribeDesktopMq,
+    getDesktopMqSnapshot,
+    getDesktopMqServerSnapshot
+  );
 
   const initialQuery = searchParams.get("q") || "";
   const initialCategory = searchParams.get("category") || "all";
@@ -402,9 +416,15 @@ function MarketplaceDiscoveryContent() {
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search publisher, format, city, audience or keyword..."
+                    placeholder={
+                      isDesktopViewport
+                        ? "Search publisher, format, city, audience or keyword..."
+                        : "Search publisher, format, city..."
+                    }
                     aria-label="Search marketplace inventory"
-                    className="w-full pl-10 pr-9 py-2.5 rounded-lg bg-[#0B1E3B] border border-white/[0.1] text-xs sm:text-sm text-white placeholder-[#677E9E] focus:outline-none focus:border-[#FF5A1F] transition-colors"
+                    className={`w-full pl-10 ${
+                      searchQuery ? "pr-9" : "pr-3.5"
+                    } py-2.5 rounded-lg bg-[#0B1E3B] border border-white/[0.1] text-xs sm:text-sm text-white placeholder-[#677E9E] focus:outline-none focus:border-[#FF5A1F] transition-colors`}
                   />
                   {searchQuery && (
                     <button
@@ -421,12 +441,11 @@ function MarketplaceDiscoveryContent() {
                 {/* Sort Dropdown */}
                 <div className="flex items-center gap-2 shrink-0">
                   <div className="relative flex items-center w-full md:w-auto">
-                    <ArrowUpDown className="w-3.5 h-3.5 text-[#FF5A1F] absolute left-3 pointer-events-none" />
                     <select
                       aria-label="Sort listings"
                       value={sortBy}
                       onChange={(e) => setSortBy(e.target.value)}
-                      className="w-full md:w-48 pl-8 pr-8 py-2.5 rounded-lg bg-[#0B1E3B] border border-white/[0.1] text-xs font-semibold text-white focus:outline-none focus:border-[#FF5A1F] cursor-pointer"
+                      className="appearance-none w-full md:w-48 pl-3.5 pr-9 py-2.5 rounded-lg bg-[#0B1E3B] border border-white/[0.1] text-xs font-semibold text-white focus:outline-none focus:border-[#FF5A1F] cursor-pointer"
                     >
                       {SORT_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -434,6 +453,7 @@ function MarketplaceDiscoveryContent() {
                         </option>
                       ))}
                     </select>
+                    <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   </div>
                 </div>
               </div>
