@@ -23,6 +23,8 @@ import {
   Calendar,
   AlertCircle
 } from "lucide-react";
+import PublicationImage from "@/components/marketplace/PublicationImage";
+import { resolvePublicationMedia } from "@/lib/publicationMediaResolver";
 
 // Robust Indian Currency Formatter with fallback
 function formatIndianCurrency(num) {
@@ -279,10 +281,13 @@ export default function CartPage() {
                       <div className="flex items-start sm:items-center gap-4 w-full sm:w-auto flex-1 min-w-0">
                         {/* Publication Image / Logo */}
                         <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-lg bg-[#0B1E3B] border border-[#1E375C] overflow-hidden shrink-0 flex items-center justify-center p-1">
-                          <img
-                            src={item.image || item.logo || "/placeholder.png"}
+                          <PublicationImage
+                            src={resolvePublicationMedia(item, isNewspaper ? "newspaper" : "magazine").logo}
                             alt={item.name || item.title}
-                            className="w-full h-full object-cover rounded"
+                            publicationName={item.name || item.title}
+                            category={item.category}
+                            type="logo"
+                            className="w-full h-full object-contain rounded"
                           />
                         </div>
 

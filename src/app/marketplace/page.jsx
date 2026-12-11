@@ -35,6 +35,7 @@ import {
   Sparkles,
   FilterX,
 } from "lucide-react";
+import PublicationImage from "@/components/marketplace/PublicationImage";
 
 const INITIAL_FILTERS = {
   locations: [],
@@ -389,6 +390,7 @@ function MarketplaceDiscoveryContent() {
             />
           </div>
 
+<<<<<<< Updated upstream
           {/* RIGHT MAIN CONTENT AREA */}
           <div className="flex-1 min-w-0 w-full space-y-5">
             {/* TOP SEARCH & CONTROL BAR */}
@@ -405,6 +407,100 @@ function MarketplaceDiscoveryContent() {
                   {activeFilterCount > 0 && (
                     <span className="px-1.5 py-0.5 rounded-full bg-[#FF5A1F] text-white text-[10px] font-mono">
                       {activeFilterCount}
+=======
+          {/* TWO PRIMARY SUBCATEGORY CARDS */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 pt-2">
+            {/* CARD 1: NEWSPAPER */}
+            <article className="group bg-[#0F2444] hover:bg-[#132A4F] rounded-xl border border-[#1E375C] hover:border-[#FF5A1F]/60 shadow-[0_4px_24px_rgba(0,0,0,0.25)] hover:shadow-[0_8px_32px_rgba(0,0,0,0.4)] transition-all duration-200 flex flex-col justify-between overflow-hidden text-left">
+              <div>
+                {/* Visual Header Image Container */}
+                <div className="relative h-56 w-full bg-[#0B1E3B] overflow-hidden border-b border-[#1E375C]">
+                  <PublicationImage
+                    src="https://images.unsplash.com/photo-1504711434969-e33886168f5c?auto=format&fit=crop&q=80&w=900"
+                    alt="Newspaper print advertising"
+                    publicationName="Newspaper Marketplace"
+                    category="Daily & Regional"
+                    type="cover"
+                    priority={true}
+                    className="w-full h-full object-cover object-center group-hover:scale-[1.02] transition-transform duration-300"
+                  />
+                  {/* Subtle blend vignette */}
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#0F2444] via-transparent to-transparent opacity-60 pointer-events-none" />
+
+                  <div className="absolute top-4 left-4 bg-[#0B1E3B]/90 backdrop-blur-xs px-2.5 py-1 rounded text-xs font-bold text-white border border-[#1E375C] shadow-sm flex items-center gap-1.5 z-10 pointer-events-none">
+                    <Newspaper className="w-3.5 h-3.5 text-[#FF5A1F]" />
+                    <span className="font-mono tracking-wider text-[11px]">DAILY &amp; REGIONAL EDITIONS</span>
+                  </div>
+                </div>
+
+                {/* Card Content */}
+                <div className="p-6 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-2xl font-bold text-white font-display group-hover:text-[#FF5A1F] transition-colors">
+                      Newspaper
+                    </h3>
+                    <span className="text-xs font-semibold text-[#A5B5CD] bg-[#132A4F] px-2.5 py-1 rounded border border-[#1E375C]">
+                      {newspaperCount} Publications
+                    </span>
+                  </div>
+
+                  <p className="text-sm text-[#A5B5CD] leading-relaxed">
+                    Explore newspaper advertising opportunities across national, regional and local publications.
+                  </p>
+
+                  <div className="pt-2 flex flex-wrap gap-1.5 text-xs text-[#A5B5CD]">
+                    <span className="bg-[#132A4F]/70 border border-[#1E375C] rounded px-2.5 py-0.5">Front Page Jackets</span>
+                    <span className="bg-[#132A4F]/70 border border-[#1E375C] rounded px-2.5 py-0.5">Full Pages</span>
+                    <span className="bg-[#132A4F]/70 border border-[#1E375C] rounded px-2.5 py-0.5">Half Pages</span>
+                    <span className="bg-[#132A4F]/70 border border-[#1E375C] rounded px-2.5 py-0.5 font-mono">10 Languages</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Card Footer CTA */}
+              <div className="p-6 pt-0">
+                <Link
+                  href="/marketplace/newspaper"
+                  className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-[#FF5A1F] hover:bg-[#E64E15] text-white text-sm font-bold tracking-wide transition-colors shadow-sm"
+                >
+                  <span>Explore Newspapers</span>
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
+              </div>
+            </article>
+
+            {/* CARD 2: MAGAZINE */}
+            <article className="group bg-[#0F2444] hover:bg-[#132A4F] rounded-xl border border-[#1E375C] hover:border-[#FF5A1F]/60 shadow-[0_4px_24px_rgba(0,0,0,0.25)] hover:shadow-[0_8px_32px_rgba(0,0,0,0.4)] transition-all duration-200 flex flex-col justify-between overflow-hidden text-left">
+              <div>
+                {/* Visual Header Image Container */}
+                <div className="relative h-56 w-full bg-[#0B1E3B] overflow-hidden border-b border-[#1E375C]">
+                  <PublicationImage
+                    src="https://images.unsplash.com/photo-1512820790803-83ca734da794?auto=format&fit=crop&q=80&w=900"
+                    alt="Magazine print advertising"
+                    publicationName="Magazine Marketplace"
+                    category="Periodicals & Glossies"
+                    type="cover"
+                    priority={true}
+                    className="w-full h-full object-cover object-center group-hover:scale-[1.02] transition-transform duration-300"
+                  />
+                  {/* Subtle blend vignette */}
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#0F2444] via-transparent to-transparent opacity-60 pointer-events-none" />
+
+                  <div className="absolute top-4 left-4 bg-[#0B1E3B]/90 backdrop-blur-xs px-2.5 py-1 rounded text-xs font-bold text-white border border-[#1E375C] shadow-sm flex items-center gap-1.5 z-10 pointer-events-none">
+                    <BookOpen className="w-3.5 h-3.5 text-[#FF5A1F]" />
+                    <span className="font-mono tracking-wider text-[11px]">PERIODICALS &amp; GLOSSIES</span>
+                  </div>
+                </div>
+
+                {/* Card Content */}
+                <div className="p-6 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-2xl font-bold text-white font-display group-hover:text-[#FF5A1F] transition-colors">
+                      Magazine
+                    </h3>
+                    <span className="text-xs font-semibold text-[#A5B5CD] bg-[#132A4F] px-2.5 py-1 rounded border border-[#1E375C]">
+                      {magazineCount} Publications
+>>>>>>> Stashed changes
                     </span>
                   )}
                 </button>

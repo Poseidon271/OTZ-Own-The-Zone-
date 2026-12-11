@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+  <defs>
+    <linearGradient id="logoBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#211007" />
+      <stop offset="100%" stop-color="#0B1E3B" />
+    </linearGradient>
+    <linearGradient id="logoAccent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#EA580C" />
+      <stop offset="100%" stop-color="#FED7AA" />
+    </linearGradient>
+  </defs>
+
+  <!-- Container Box -->
+  <rect width="200" height="200" rx="20" fill="url(#logoBg)" stroke="#1E375C" stroke-width="2" />
+  <rect x="10" y="10" width="180" height="180" rx="14" fill="none" stroke="#EA580C" stroke-width="1.5" stroke-opacity="0.4" />
+  
+  <!-- Emblem Top Crest -->
+  <circle cx="100" cy="40" r="14" fill="#EA580C" fill-opacity="0.18" />
+  <circle cx="100" cy="40" r="5" fill="#EA580C" />
+  <line x1="60" y1="40" x2="80" y2="40" stroke="#EA580C" stroke-width="1" stroke-opacity="0.6" />
+  <line x1="120" y1="40" x2="140" y2="40" stroke="#EA580C" stroke-width="1" stroke-opacity="0.6" />
+
+  <!-- Monogram Title -->
+  <text x="100" y="104" 
+        text-anchor="middle" 
+        dominant-baseline="central"
+        font-family="Georgia, Cambria, serif" 
+        font-weight="900" 
+        font-size="22" 
+        fill="#FFFFFF"
+        letter-spacing="1">
+    స్వాతి
+  </text>
+
+  <!-- Divider Line -->
+  <line x1="45" y1="134" x2="155" y2="134" stroke="url(#logoAccent)" stroke-width="2" stroke-linecap="round" />
+
+  <!-- Subtitle Category Tag -->
+  <text x="100" y="156" 
+        text-anchor="middle" 
+        dominant-baseline="central"
+        font-family="system-ui, -apple-system, sans-serif" 
+        font-weight="700" 
+        font-size="9" 
+        fill="#A5B5CD" 
+        letter-spacing="1.5">
+    GENERAL INTEREST
+  </text>
+</svg>

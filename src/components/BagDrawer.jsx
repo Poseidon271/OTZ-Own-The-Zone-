@@ -3,6 +3,8 @@
 import React, { useState } from "react";
 import { useBag } from "@/context/BagContext";
 import MdiIcon from "@/components/MdiIcon";
+import PublicationImage from "@/components/marketplace/PublicationImage";
+import { resolvePublicationMedia } from "@/lib/publicationMediaResolver";
 
 export default function BagDrawer() {
   const {
@@ -120,11 +122,16 @@ export default function BagDrawer() {
                       className="flex gap-4 p-3 rounded-xl border border-white/10 bg-white/5 relative group transition-colors duration-200"
                     >
                       {/* Item Thumbnail */}
-                      <img
-                        src={item.image}
-                        alt={item.title}
-                        className="h-16 w-20 rounded-lg object-cover bg-slate-900 border border-white/10"
-                      />
+                      <div className="h-16 w-20 rounded-lg overflow-hidden bg-slate-900 border border-white/10 shrink-0">
+                        <PublicationImage
+                          src={resolvePublicationMedia(item, item.mediaType === "Newspaper" ? "newspaper" : "magazine").coverImage}
+                          alt={item.title || item.name}
+                          publicationName={item.name || item.title}
+                          category={item.category}
+                          type="cover"
+                          className="h-full w-full object-cover"
+                        />
+                      </div>
 
                       {/* Item Details */}
                       <div className="flex-1 flex flex-col justify-between min-w-0">

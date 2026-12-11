@@ -7,6 +7,8 @@ import Navbar from "@/components/Navbar";
 import { ColumnLines } from "@/components/scrollx/column-lines";
 import MdiIcon from "@/components/MdiIcon";
 import MagazineEnquiryModal from "@/components/marketplace/MagazineEnquiryModal";
+import PublicationImage from "@/components/marketplace/PublicationImage";
+import { resolvePublicationMedia } from "@/lib/publicationMediaResolver";
 import { getMagazineById, getAllMagazines, formatIndianCurrency, formatAudienceReach } from "@/lib/magazineData";
 import { useBag } from "@/context/BagContext";
 import {
@@ -35,6 +37,10 @@ export default function MagazineDetailPage() {
   const magazine = useMemo(() => {
     return getMagazineById(rawId);
   }, [rawId]);
+
+  const media = useMemo(() => {
+    return resolvePublicationMedia(magazine, "magazine");
+  }, [magazine]);
 
   const allMagazines = useMemo(() => getAllMagazines(), []);
 
@@ -171,12 +177,16 @@ export default function MagazineDetailPage() {
           <div className="flex flex-col md:flex-row items-start md:items-center gap-6 pt-2">
             {/* Thumbnail */}
             <div className="relative w-full md:w-56 h-56 rounded-xl overflow-hidden bg-[#132A4F] border border-[#1E375C] shrink-0 shadow-lg">
-              <img
-                src={magazine.coverImage || magazine.logo}
+              <PublicationImage
+                src={media.coverImage}
                 alt={magazine.name}
+                publicationName={magazine.name}
+                category={magazine.category}
+                type="cover"
+                priority={true}
                 className="w-full h-full object-cover object-center"
               />
-              <div className="absolute top-2.5 left-2.5 bg-[#0B1E3B]/90 backdrop-blur-xs px-2.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider text-white border border-[#1E375C]">
+              <div className="absolute top-2.5 left-2.5 bg-[#0B1E3B]/90 backdrop-blur-xs px-2.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider text-white border border-[#1E375C] z-10 pointer-events-none">
                 {magazine.category}
               </div>
             </div>
@@ -482,11 +492,16 @@ export default function MagazineDetailPage() {
                       href={`/marketplace/magazine/${rel.id}`}
                       className="py-2.5 flex items-center gap-3 group"
                     >
-                      <img
-                        src={rel.logo}
-                        alt={rel.name}
-                        className="w-8 h-8 rounded border border-[#1E375C] object-contain p-0.5 bg-[#0B1E3B] shrink-0"
-                      />
+                      <div className="w-8 h-8 rounded border border-[#1E375C] p-0.5 bg-[#0B1E3B] shrink-0 overflow-hidden">
+                        <PublicationImage
+                          src={resolvePublicationMedia(rel, "magazine").logo}
+                          alt={rel.name}
+                          publicationName={rel.name}
+                          category={rel.category}
+                          type="logo"
+                          className="w-full h-full object-contain"
+                        />
+                      </div>
                       <div className="flex-1 min-w-0">
                         <h4 className="text-xs font-bold text-white group-hover:text-[#FF5A1F] truncate transition-colors">
                           {rel.name}

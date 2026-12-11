@@ -27,6 +27,8 @@ import {
 } from "lucide-react";
 import NewspaperEnquiryModal from "./NewspaperEnquiryModal";
 import MagazineEnquiryModal from "./MagazineEnquiryModal";
+import PublicationImage from "./PublicationImage";
+import { resolvePublicationMedia } from "@/lib/publicationMediaResolver";
 
 function formatIndianCurrency(amount) {
   if (amount === undefined || amount === null || isNaN(amount)) return "Price on Request";
@@ -50,6 +52,7 @@ export default function PublicationCardFlip({ publication, type = "newspaper" })
   const isNewspaper = type === "newspaper";
   const item = publication;
   const inBag = isInBag(item.id);
+  const media = resolvePublicationMedia(item, type);
 
   const locationText =
     typeof item.location === "object"
@@ -83,8 +86,8 @@ export default function PublicationCardFlip({ publication, type = "newspaper" })
           isNewspaper ? "Daily Readers" : "Readers"
         }`,
         location: locationText,
-        image: item.coverImage || item.logo,
-        logo: item.logo,
+        image: media.coverImage,
+        logo: media.logo,
         category: item.category || (isNewspaper ? "National Daily" : "General Interest"),
         subCategory: isNewspaper ? "Newspaper" : "Magazine",
         mediaType: isNewspaper ? "Newspaper" : "Magazine",
@@ -111,15 +114,18 @@ export default function PublicationCardFlip({ publication, type = "newspaper" })
         <CardFlipFront className="bg-[#0F2444] rounded-xl border border-[#1E375C] hover:border-[#FF5A1F] shadow-[0_4px_24px_rgba(0,0,0,0.25)] hover:shadow-[0_8px_32px_rgba(0,0,0,0.4)] transition-all duration-300 flex flex-col justify-between overflow-hidden text-left h-[520px]">
           {/* Top Image & Featured Badges */}
           <div className="relative h-44 w-full overflow-hidden bg-[#0B1E3B] border-b border-[#1E375C] shrink-0">
-            <img
-              src={item.coverImage || item.logo}
+            <PublicationImage
+              src={media.coverImage}
               alt={item.name}
-              className="w-full h-full object-cover object-center group-hover:scale-[1.02] transition-transform duration-300"
+              publicationName={item.name}
+              category={item.category}
+              type="cover"
               loading="lazy"
+              className="w-full h-full object-cover object-center group-hover:scale-[1.02] transition-transform duration-300"
             />
 
-            <div className="absolute top-3 left-3 flex items-center gap-1.5 z-10">
-              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider bg-[#0B1E3B] text-white border border-[#1E375C] shadow-xs">
+            <div className="absolute top-3 left-3 flex items-center gap-1.5 z-10 pointer-events-none">
+              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider bg-[#0B1E3B]/90 backdrop-blur-xs text-white border border-[#1E375C] shadow-xs">
                 {item.category}
               </span>
               {item.topSearched && (
@@ -156,9 +162,12 @@ export default function PublicationCardFlip({ publication, type = "newspaper" })
               </div>
 
               <div className="w-9 h-9 rounded-md bg-[#0B1E3B] border border-[#1E375C] p-0.5 overflow-hidden shrink-0 flex items-center justify-center">
-                <img
-                  src={item.logo}
+                <PublicationImage
+                  src={media.logo}
                   alt={`${item.name} logo`}
+                  publicationName={item.name}
+                  category={item.category}
+                  type="logo"
                   className="w-full h-full object-contain"
                 />
               </div>

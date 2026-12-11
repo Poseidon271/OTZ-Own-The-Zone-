@@ -1,12 +1,28 @@
 import newspapersData from "@/data/newspapers.json";
+import { resolvePublicationMedia } from "@/lib/publicationMediaResolver";
+
+function normalizeNewspaper(item) {
+  if (!item) return null;
+  const media = resolvePublicationMedia(item, "newspaper");
+  return {
+    ...item,
+    coverImage: media.coverImage,
+    image: media.coverImage,
+    imageUrl: media.coverImage,
+    publicationImage: media.coverImage,
+    logo: media.logo,
+    thumbnail: media.thumbnail,
+  };
+}
 
 export function getAllNewspapers() {
-  return newspapersData;
+  return newspapersData.map(normalizeNewspaper);
 }
 
 export function getNewspaperById(id) {
   if (!id) return null;
-  return newspapersData.find((news) => news.id === id || news.id === `news-${id}`) || null;
+  const item = newspapersData.find((news) => news.id === id || news.id === `news-${id}`);
+  return normalizeNewspaper(item);
 }
 
 export function formatIndianCurrency(amount) {
@@ -22,4 +38,3 @@ export function formatAudienceReach(count) {
   if (count === undefined || count === null || isNaN(count)) return "0";
   return new Intl.NumberFormat("en-IN").format(count);
 }
-

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#210C1B" />
+      <stop offset="100%" stop-color="#0B1E3B" />
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#EC4899" />
+      <stop offset="100%" stop-color="#8B5CF6" />
+    </linearGradient>
+  </defs>
+  <rect width="200" height="200" rx="20" fill="url(#bgGrad)" stroke="#1E375C" stroke-width="2" />
+  <rect x="12" y="12" width="176" height="176" rx="14" fill="none" stroke="#EC4899" stroke-width="1.5" stroke-opacity="0.35" />
+  
+  <!-- Decorative top notch / crest -->
+  <circle cx="100" cy="42" r="16" fill="#EC4899" fill-opacity="0.15" />
+  <circle cx="100" cy="42" r="6" fill="#EC4899" />
+  <line x1="60" y1="42" x2="80" y2="42" stroke="#EC4899" stroke-width="1" stroke-opacity="0.5" />
+  <line x1="120" y1="42" x2="140" y2="42" stroke="#EC4899" stroke-width="1" stroke-opacity="0.5" />
+
+  <!-- Monogram text -->
+  <text x="100" y="105" 
+        text-anchor="middle" 
+        dominant-baseline="central"
+        font-family="system-ui, -apple-system, sans-serif" 
+        font-weight="900" 
+        font-size="20" 
+        fill="#FFFFFF"
+        letter-spacing="1">
+    DELHI TIMES
+  </text>
+
+  <!-- Accent Divider -->
+  <line x1="50" y1="135" x2="150" y2="135" stroke="url(#accentGrad)" stroke-width="2" stroke-linecap="round" />
+
+  <!-- Category subtitle -->
+  <text x="100" y="156" 
+        text-anchor="middle" 
+        dominant-baseline="central"
+        font-family="system-ui, -apple-system, sans-serif" 
+        font-weight="700" 
+        font-size="10" 
+        fill="#A5B5CD" 
+        letter-spacing="1.5">
+    SUPPLEMENT
+  </text>
+</svg>

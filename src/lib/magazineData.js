@@ -1,12 +1,28 @@
 import magazinesData from "@/data/magazines.json";
+import { resolvePublicationMedia } from "@/lib/publicationMediaResolver";
+
+function normalizeMagazine(item) {
+  if (!item) return null;
+  const media = resolvePublicationMedia(item, "magazine");
+  return {
+    ...item,
+    coverImage: media.coverImage,
+    image: media.coverImage,
+    imageUrl: media.coverImage,
+    publicationImage: media.coverImage,
+    logo: media.logo,
+    thumbnail: media.thumbnail,
+  };
+}
 
 export function getAllMagazines() {
-  return magazinesData;
+  return magazinesData.map(normalizeMagazine);
 }
 
 export function getMagazineById(id) {
   if (!id) return null;
-  return magazinesData.find((mag) => mag.id === id || mag.id === `mag-${id}`) || null;
+  const item = magazinesData.find((mag) => mag.id === id || mag.id === `mag-${id}`);
+  return normalizeMagazine(item);
 }
 
 export function formatIndianCurrency(amount) {
@@ -22,4 +38,3 @@ export function formatAudienceReach(count) {
   if (count === undefined || count === null || isNaN(count)) return "0";
   return new Intl.NumberFormat("en-IN").format(count);
 }
-
