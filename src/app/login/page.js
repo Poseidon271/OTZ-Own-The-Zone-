@@ -18,7 +18,14 @@ function LoginContent() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
-  const [error, setError] = useState("");
+  const urlError = searchParams?.get("error");
+  const initialError =
+    urlError === "profile_sync_failed"
+      ? "Google sign-in completed, but syncing your account profile failed. Please try again."
+      : urlError === "oauth_callback_failed"
+      ? "Unable to complete sign-in. Please try again."
+      : "";
+  const [error, setError] = useState(initialError);
 
   const redirectTo = searchParams?.get("redirect") || "/dashboard";
 

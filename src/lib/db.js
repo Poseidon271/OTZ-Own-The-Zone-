@@ -9,10 +9,14 @@ export function hashPassword(password, salt = crypto.randomBytes(16).toString("h
 }
 
 export function verifyPassword(password, storedHash) {
-  if (!storedHash || !storedHash.includes(":")) return false;
+  if (!password || !storedHash || !storedHash.includes(":")) return false;
   const [salt, originalHash] = storedHash.split(":");
+  if (!salt || !originalHash) return false;
   const hash = crypto.pbkdf2Sync(password, salt, 1000, 64, "sha512").toString("hex");
-  return hash === originalHash;
+  const bufA = Buffer.from(hash, "hex");
+  const bufB = Buffer.from(originalHash, "hex");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 // DB directory setup
@@ -98,85 +102,50 @@ class FileDb {
           if (table === "listings") {
             this.tables[table] = this.generateSeedListings();
           } else if (table === "users") {
-            // Add default admin/ops user
-            this.tables[table] = [
-              {
-                id: "usr-admin-1",
-                account_id: "acc-admin-1",
-                name: "OTZ Administrator",
-                email: "adminotz@gmail.com",
-                phone: "9999999999",
-                role: "admin",
-                password_hash: hashPassword("otz@2026"),
-                created_at: new Date().toISOString()
-              }
-            ];
+            const devAdminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+            const devAdminPassword = process.env.ADMIN_PASSWORD || "";
+            this.tables[table] =
+              devAdminEmail && devAdminPassword && process.env.NODE_ENV !== "production"
+                ? [
+                    {
+                      id: "usr-admin-1",
+                      account_id: "acc-admin-1",
+                      name: "OTZ Administrator",
+                      email: devAdminEmail,
+                      phone: "9999999999",
+                      role: "admin",
+                      password_hash: hashPassword(devAdminPassword),
+                      created_at: new Date().toISOString(),
+                    },
+                  ]
+                : [];
           } else if (table === "accounts") {
-            this.tables[table] = [
-              {
-                id: "acc-admin-1",
-                role: "admin",
-                name: "OTZ Administrator",
-                company: "OTZ Operations",
-                state: "verified",
-                created_at: new Date().toISOString()
-              }
-            ];
+            this.tables[table] =
+              process.env.NODE_ENV !== "production"
+                ? [
+                    {
+                      id: "acc-admin-1",
+                      role: "admin",
+                      name: "OTZ Administrator",
+                      company: "OTZ Operations",
+                      state: "verified",
+                      created_at: new Date().toISOString(),
+                    },
+                  ]
+                : [];
           } else if (table === "vendor_submissions" || table === "brand_requests") {
             this.tables[table] = [];
           }
-          this.saveTable(table);
+          try {
+            this.saveTable(table);
+          } catch (_) {
+            // Ignore initial seed write failure on read-only filesystems
+          }
         }
       } catch (e) {
         console.error(`Failed to parse/seed table ${table}`, e);
       }
     });
-
-    // Ensure administrator account always exists and has password hash
-    try {
-      const adminUser = this.tables.users.find(u => u.email === "adminotz@gmail.com");
-      if (!adminUser) {
-        const adminAcc = this.tables.accounts.find(a => a.id === "acc-admin-1") || {
-          id: "acc-admin-1",
-          role: "admin",
-          name: "OTZ Administrator",
-          company: "OTZ Operations",
-          state: "verified",
-          created_at: new Date().toISOString()
-        };
-        if (!this.tables.accounts.some(a => a.id === adminAcc.id)) {
-          this.tables.accounts.push(adminAcc);
-          this.saveTable("accounts");
-        }
-
-        this.tables.users.push({
-          id: "usr-admin-1",
-          account_id: adminAcc.id,
-          name: "OTZ Administrator",
-          email: "adminotz@gmail.com",
-          phone: "9999999999",
-          role: "admin",
-          password_hash: hashPassword("otz@2026"),
-          created_at: new Date().toISOString()
-        });
-        this.saveTable("users");
-      } else {
-        let needsSave = false;
-        if (!adminUser.password_hash) {
-          adminUser.password_hash = hashPassword("otz@2026");
-          needsSave = true;
-        }
-        if (adminUser.role !== "admin") {
-          adminUser.role = "admin";
-          needsSave = true;
-        }
-        if (needsSave) {
-          this.saveTable("users");
-        }
-      }
-    } catch (_) {
-      // Safe fallback
-    }
 
     this.initialized = true;
   }
@@ -196,13 +165,9 @@ class FileDb {
   }
 
   saveTable(table) {
-    try {
-      this.ensureDbDir();
-      const filePath = path.join(DB_DIR, `${table}.json`);
-      fs.writeFileSync(filePath, JSON.stringify(this.tables[table], null, 2), "utf-8");
-    } catch (e) {
-      // Gracefully handle read-only environments (e.g. Vercel serverless lambdas)
-    }
+    this.ensureDbDir();
+    const filePath = path.join(DB_DIR, `${table}.json`);
+    fs.writeFileSync(filePath, JSON.stringify(this.tables[table], null, 2), "utf-8");
   }
 
   // Relational operations

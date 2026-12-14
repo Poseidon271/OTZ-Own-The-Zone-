@@ -17,7 +17,7 @@ import { supabase, isSupabaseConfigured } from "@/lib/supabaseClient";
 
 export default function AdminPage() {
   const router = useRouter();
-  const { user, isAdmin, loading: authLoading, session, logout } = useAuth();
+  const { user, isAdmin, loading: authLoading, logout } = useAuth();
 
   const [activeTab, setActiveTab] = useState("vendors"); // vendors | enquiries | moderation | seeder | accounts | analytics | audit
 
@@ -46,7 +46,14 @@ export default function AdminPage() {
   const [enquiries, setEnquiries] = useState([]);
   const [listings, setListings] = useState([]);
   const [accounts, setAccounts] = useState([]);
+  const [accountsAvailable, setAccountsAvailable] = useState(true);
+  const [accountsError, setAccountsError] = useState(null);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [auditLogsAvailable, setAuditLogsAvailable] = useState(true);
+  const [auditLogsError, setAuditLogsError] = useState(null);
+  const [adminRegistryLoading, setAdminRegistryLoading] = useState(true);
+  const [suspendingAccountId, setSuspendingAccountId] = useState(null);
+  const [suspensionActionError, setSuspensionActionError] = useState(null);
 
   // Pipeline modal update states
   const [selectedEnquiry, setSelectedEnquiry] = useState(null);
@@ -64,77 +71,33 @@ export default function AdminPage() {
 
   const [refreshKey, setRefreshKey] = useState(0);
 
-  // Auth Header helper for API calls
-  const getAuthHeaders = () => {
-    const headers = { "Content-Type": "application/json" };
-    if (typeof window !== "undefined") {
-      const token = localStorage.getItem("otz_token") || session?.access_token;
-      if (token) {
-        headers["Authorization"] = `Bearer ${token}`;
-      }
-    }
-    return headers;
-  };
+  // Auth Header helper for same-origin API calls (uses httpOnly cookie authentication)
+  const getAuthHeaders = () => ({ "Content-Type": "application/json" });
 
-  // Fetch Vendor Submissions from centralized database
+  // Fetch Vendor Submissions strictly via authenticated server API
   const fetchVendorSubmissions = async () => {
     setVendorLoading(true);
     setVendorError(null);
     try {
-      let directSupabaseSubmissions = null;
-
-      // 1. Direct Supabase Query if client-side is configured
-      if (isSupabaseConfigured()) {
-        try {
-          const { data: sbData, error: sbErr } = await supabase
-            .from("vendor_submissions")
-            .select("*")
-            .order("created_at", { ascending: false });
-
-          if (!sbErr && Array.isArray(sbData)) {
-            directSupabaseSubmissions = sbData;
-          }
-        } catch (e) {
-          console.warn("Direct Supabase query fallback:", e);
-        }
+      const res = await fetch("/api/vendor-submissions", {
+        headers: getAuthHeaders(),
+        credentials: "include",
+      });
+      let data = {};
+      try {
+        data = await res.json();
+      } catch (_) {
+        data = {};
       }
-
-      if (directSupabaseSubmissions) {
-        setVendorSubmissions((prev) => {
-          const fetchedMap = new Map(directSupabaseSubmissions.map((s) => [s.id, s]));
-          const merged = [...directSupabaseSubmissions];
-          for (const item of prev) {
-            if (!fetchedMap.has(item.id)) {
-              merged.push(item);
-            }
-          }
-          return merged.sort(
+      if (res.ok && data.success) {
+        const fetched = Array.isArray(data.submissions) ? data.submissions : [];
+        setVendorSubmissions(
+          [...fetched].sort(
             (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
-          );
-        });
+          )
+        );
       } else {
-        // 2. Server API Route Fetch
-        const res = await fetch("/api/vendor-submissions", {
-          headers: getAuthHeaders()
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-          const fetched = data.submissions || [];
-          setVendorSubmissions((prev) => {
-            const fetchedMap = new Map(fetched.map((s) => [s.id, s]));
-            const merged = [...fetched];
-            for (const item of prev) {
-              if (!fetchedMap.has(item.id)) {
-                merged.push(item);
-              }
-            }
-            return merged.sort(
-              (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
-            );
-          });
-        } else {
-          setVendorError(data.error || "Unable to load submissions. Please try again.");
-        }
+        setVendorError(data.error || "Unable to load submissions. Please try again.");
       }
     } catch (err) {
       setVendorError("Unable to load submissions. Please try again.");
@@ -143,65 +106,34 @@ export default function AdminPage() {
     }
   };
 
-  // Fetch Brand Requests from centralized database
+  // Fetch Brand Requests strictly via authenticated server API
   const fetchBrandRequests = async () => {
     setBrandLoading(true);
     setBrandError(null);
     try {
-      let directSupabaseRequests = null;
-
-      // 1. Direct Supabase Query if client-side is configured
-      if (isSupabaseConfigured()) {
-        try {
-          const { data: sbData, error: sbErr } = await supabase
-            .from("brand_requests")
-            .select("*")
-            .order("created_at", { ascending: false });
-
-          if (!sbErr && Array.isArray(sbData)) {
-            directSupabaseRequests = sbData;
-          }
-        } catch (e) {
-          console.warn("Direct Supabase query fallback for brand_requests:", e);
-        }
+      const res = await fetch("/api/brand-requests", {
+        headers: getAuthHeaders(),
+        credentials: "include",
+      });
+      let data = {};
+      try {
+        data = await res.json();
+      } catch (_) {
+        data = {};
       }
-
-      if (directSupabaseRequests) {
-        setBrandRequests((prev) => {
-          const fetchedMap = new Map(directSupabaseRequests.map((s) => [s.id, s]));
-          const merged = [...directSupabaseRequests];
-          for (const item of prev) {
-            if (!fetchedMap.has(item.id)) {
-              merged.push(item);
-            }
-          }
-          return merged.sort(
+      if (res.ok && data.success) {
+        const fetched = Array.isArray(data.brand_requests)
+          ? data.brand_requests
+          : Array.isArray(data.requests)
+          ? data.requests
+          : [];
+        setBrandRequests(
+          [...fetched].sort(
             (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
-          );
-        });
+          )
+        );
       } else {
-        // 2. Server API Route Fetch
-        const res = await fetch("/api/brand-requests", {
-          headers: getAuthHeaders()
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-          const fetched = data.brand_requests || data.requests || [];
-          setBrandRequests((prev) => {
-            const fetchedMap = new Map(fetched.map((s) => [s.id, s]));
-            const merged = [...fetched];
-            for (const item of prev) {
-              if (!fetchedMap.has(item.id)) {
-                merged.push(item);
-              }
-            }
-            return merged.sort(
-              (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
-            );
-          });
-        } else {
-          setBrandError(data.error || "Unable to load brand requests. Please try again.");
-        }
+        setBrandError(data.error || "Unable to load brand requests. Please try again.");
       }
     } catch (err) {
       setBrandError("Unable to load brand requests. Please try again.");
@@ -210,14 +142,14 @@ export default function AdminPage() {
     }
   };
 
-  // Supabase Realtime Subscription: Instant live sync across devices
+  // Supabase Realtime Subscription (only when authenticated via Supabase Auth session)
   useEffect(() => {
     if (authLoading || !user || !isAdmin) return;
 
     let vendorChannel = null;
     let brandChannel = null;
 
-    if (isSupabaseConfigured()) {
+    if (isSupabaseConfigured() && isAdmin) {
       try {
         vendorChannel = supabase
           .channel("realtime-vendor-submissions")
@@ -329,26 +261,61 @@ export default function AdminPage() {
         fetchBrandRequests();
 
         // Fetch enquiries
-        const enqRes = await fetch("/api/enquiry", { headers: getAuthHeaders() });
+        const enqRes = await fetch("/api/enquiry", { headers: getAuthHeaders(), credentials: "include" });
         const enqData = await enqRes.json();
         if (active && enqData.enquiries) setEnquiries(enqData.enquiries);
 
-        // Fetch all listings
-        const listRes = await fetch("/api/listings");
+        // Fetch all listings for moderation
+        const listRes = await fetch("/api/listings?scope=admin", { headers: getAuthHeaders(), credentials: "include" });
         const listData = await listRes.json();
-        if (active && listData.listings) setListings(listData.listings);
+        if (active && listRes.ok && listData.listings) setListings(listData.listings);
 
-        setAccounts([
-          { id: "acc-admin-1", name: "OTZ Administrator", company: "OTZ Admin", role: "admin", state: "verified", phone: "9999999999" },
-          { id: "acc-ops-1", name: "Operations Team", company: "OTZ Ops", role: "ops", state: "verified", phone: "9999999999" },
-          { id: "acc-brand-1", name: "Sanskar Brand Manager", company: "Premium Tech", role: "brand", state: "verified", phone: "9876543210" },
-          { id: "acc-host-1", name: "Adspace Host", company: "Times OOH", role: "host", state: "verified", phone: "9812345678" }
-        ]);
-        setAuditLogs([
-          { actor_id: "usr-admin-1", action: "admin_login", entity: "sessions", timestamp: new Date(Date.now() - 1800000).toISOString() },
-          { actor_id: "usr-ops-1", action: "csv_bulk_import", entity: "listings", timestamp: new Date(Date.now() - 3600000).toISOString() },
-          { actor_id: "usr-ops-1", action: "publish_listing", entity: "listings", timestamp: new Date(Date.now() - 7200000).toISOString() }
-        ]);
+        // Fetch real accounts and audit logs from admin API
+        if (active) setAdminRegistryLoading(true);
+        try {
+          const adminRes = await fetch("/api/admin", { headers: getAuthHeaders(), credentials: "include" });
+          let adminData = null;
+          let jsonParseFailed = false;
+          try {
+            adminData = await adminRes.json();
+          } catch (_) {
+            jsonParseFailed = true;
+          }
+
+          if (active) {
+            if (jsonParseFailed || !adminRes.ok || !adminData || typeof adminData !== "object") {
+              const errMsg =
+                (!jsonParseFailed && adminData?.error) ||
+                "Unable to load admin registry and audit logs.";
+              setAccounts([]);
+              setAuditLogs([]);
+              setAccountsAvailable(false);
+              setAuditLogsAvailable(false);
+              setAccountsError(errMsg);
+              setAuditLogsError(errMsg);
+            } else {
+              setAccounts(Array.isArray(adminData.accounts) ? adminData.accounts : []);
+              setAuditLogs(Array.isArray(adminData.auditLogs) ? adminData.auditLogs : []);
+              setAccountsAvailable(adminData.accountsAvailable !== false);
+              setAuditLogsAvailable(adminData.auditLogsAvailable !== false);
+              setAccountsError(adminData.accountsError || null);
+              setAuditLogsError(adminData.auditLogsError || null);
+            }
+          }
+        } catch (adminErr) {
+          console.error("Failed to fetch /api/admin registry:", adminErr);
+          if (active) {
+            const errMsg = "Network error while loading admin registry and audit logs.";
+            setAccounts([]);
+            setAuditLogs([]);
+            setAccountsAvailable(false);
+            setAuditLogsAvailable(false);
+            setAccountsError(errMsg);
+            setAuditLogsError(errMsg);
+          }
+        } finally {
+          if (active) setAdminRegistryLoading(false);
+        }
       } catch (e) {
         console.error("Failed to load admin dashboard coordinates", e);
       }
@@ -366,6 +333,7 @@ export default function AdminPage() {
       const res = await fetch("/api/vendor-submissions", {
         method: "PUT",
         headers: getAuthHeaders(),
+        credentials: "include",
         body: JSON.stringify({ id, status: newStatus })
       });
       const data = await res.json();
@@ -390,7 +358,8 @@ export default function AdminPage() {
     try {
       const res = await fetch(`/api/vendor-submissions?id=${id}`, {
         method: "DELETE",
-        headers: getAuthHeaders()
+        headers: getAuthHeaders(),
+        credentials: "include",
       });
       if (res.ok) {
         setVendorSubmissions(prev => prev.filter(item => item.id !== id));
@@ -414,6 +383,7 @@ export default function AdminPage() {
       const res = await fetch("/api/brand-requests", {
         method: "PUT",
         headers: getAuthHeaders(),
+        credentials: "include",
         body: JSON.stringify(body)
       });
       const data = await res.json();
@@ -450,7 +420,8 @@ export default function AdminPage() {
     try {
       const res = await fetch(`/api/brand-requests?id=${id}`, {
         method: "DELETE",
-        headers: getAuthHeaders()
+        headers: getAuthHeaders(),
+        credentials: "include",
       });
       if (res.ok) {
         setBrandRequests(prev => prev.filter(item => item.id !== id));
@@ -472,6 +443,7 @@ export default function AdminPage() {
       const res = await fetch("/api/enquiry", {
         method: "PUT",
         headers: getAuthHeaders(),
+        credentials: "include",
         body: JSON.stringify({
           id: selectedEnquiry.id,
           stage: pipelineForm.stage,
@@ -497,6 +469,7 @@ export default function AdminPage() {
       const res = await fetch("/api/admin", {
         method: "POST",
         headers: getAuthHeaders(),
+        credentials: "include",
         body: JSON.stringify({ action: "publish-listing", id: listingId })
       });
       if (res.ok) {
@@ -516,6 +489,7 @@ export default function AdminPage() {
       const res = await fetch("/api/admin", {
         method: "POST",
         headers: getAuthHeaders(),
+        credentials: "include",
         body: JSON.stringify({
           action: "reject-listing",
           id: rejectingListingId,
@@ -534,17 +508,31 @@ export default function AdminPage() {
 
   // Toggle account suspension action
   const handleToggleSuspension = async (accountId) => {
+    setSuspensionActionError(null);
+    setSuspendingAccountId(accountId);
     try {
       const res = await fetch("/api/admin", {
         method: "POST",
         headers: getAuthHeaders(),
+        credentials: "include",
         body: JSON.stringify({ action: "toggle-suspension", accountId })
       });
-      if (res.ok) {
-        setRefreshKey(k => k + 1);
+      let data = {};
+      try {
+        data = await res.json();
+      } catch (_) {
+        data = {};
       }
+      if (!res.ok) {
+        setSuspensionActionError(data?.error || "Failed to update account suspension state.");
+        return;
+      }
+      setRefreshKey(k => k + 1);
     } catch (err) {
       console.error(err);
+      setSuspensionActionError("Network or server error while updating account suspension state.");
+    } finally {
+      setSuspendingAccountId(null);
     }
   };
 
@@ -560,6 +548,7 @@ export default function AdminPage() {
       const res = await fetch("/api/admin", {
         method: "POST",
         headers: getAuthHeaders(),
+        credentials: "include",
         body: JSON.stringify({ action: "import-csv", csvText: csvData })
       });
       const data = await res.json();
@@ -568,7 +557,10 @@ export default function AdminPage() {
         setCsvData("");
         setRefreshKey(k => k + 1);
       } else {
-        setImportResult({ error: data.error || "Import parse failed." });
+        setImportResult({
+          error: data.error || "Import parse failed.",
+          errorRows: Array.isArray(data.errorRows) ? data.errorRows : [],
+        });
       }
     } catch (err) {
       setImportResult({ error: "Server connection failed." });
@@ -1774,7 +1766,7 @@ export default function AdminPage() {
                 <div>
                   <h3 className="text-lg font-bold text-white uppercase tracking-wider">CSV Catalog Seeder</h3>
                   <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                    Bulk upload inventory listings. Format: Title, Media_Type, Parent_Network, Location, Niche, Reach, Price_Band, Price_Day, Formats
+                    Bulk upload inventory listings with header row. Required columns: title, media_type, parent_network, geography, visibility_metric, reach_source, price_band, raw_price, formats (use semicolons for multi-value lists; optional: id, niche_tags, language, specs, is_otz_original).
                   </p>
                 </div>
 
@@ -1785,8 +1777,9 @@ export default function AdminPage() {
                       rows="6"
                       value={csvData}
                       onChange={(e) => setCsvData(e.target.value)}
-                      placeholder={`Bandra Gantry Block C, OOH, Times Media, Mumbai, FMCG, 800K views, ₹10K - ₹50K, 15000, 15s loop slot
-STAR Star Plus, TV, Star Network, National Grid, FMCG, 12M reach, ₹10L+, 120000, 30s ad spot`}
+                      placeholder={`title,media_type,parent_network,geography,niche_tags,language,visibility_metric,reach_source,price_band,raw_price,formats
+"Bandra Gantry Block C",OOH,Times Media,Mumbai,FMCG,English,800K views,Platform Insights,₹10K - ₹50K,15000,15s loop slot;Static Banner
+"STAR Plus Prime Spot",TV,Star Network,National Grid,FMCG,English;Hindi,12M reach,BARC Data,₹10L+,120000,30s ad spot`}
                       className="w-full p-3 border border-[var(--border-default)] bg-[var(--surface-canvas)] text-white rounded-lg text-xs font-mono focus:outline-none focus:border-[var(--action-primary)]"
                     />
                   </div>
@@ -1794,11 +1787,23 @@ STAR Star Plus, TV, Star Network, National Grid, FMCG, 12M reach, ₹10L+, 12000
                   {importResult && (
                     <div className={cn("p-4 rounded-xl text-xs space-y-1 border", importResult.error ? "bg-red-500/10 border-red-500/20 text-[var(--status-error)]" : "bg-emerald-500/10 border-emerald-500/20 text-emerald-400")}>
                       {importResult.error ? (
-                        <p className="font-bold">Error: {importResult.error}</p>
+                        <div className="space-y-1">
+                          <p className="font-bold">Error: {importResult.error}</p>
+                          {Array.isArray(importResult.errorRows) && importResult.errorRows.length > 0 && (
+                            <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                              {importResult.errorRows.slice(0, 5).map((rowErr, idx) => (
+                                <li key={idx}>
+                                  {rowErr.row ? `Row ${rowErr.row}: ` : ""}
+                                  {rowErr.error}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
                       ) : (
                         <>
                           <p className="font-black">✓ Bulk Seeder Sync Complete</p>
-                          <p className="font-medium">Rows parsed: {importResult.rowsParsed} &bull; Listings inserted: {importResult.insertedCount}</p>
+                          <p className="font-medium">Rows parsed: {importResult.rowsParsed ?? importResult.importedCount} &bull; Listings inserted: {importResult.importedCount}</p>
                         </>
                       )}
                     </div>
@@ -1823,46 +1828,105 @@ STAR Star Plus, TV, Star Network, National Grid, FMCG, 12M reach, ₹10L+, 12000
           <div className="space-y-4 w-full">
             <h3 className="text-sm font-bold uppercase tracking-wider text-white">DPDP Account Registry Moderation</h3>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 w-full">
-              {accounts.map((acc) => (
-                <VercelCard
-                  key={acc.id}
-                  bordered={true}
-                  glowEffect={true}
-                  animateOnHover={false}
-                  className="p-1 bg-[var(--surface-raised)]/40 rounded-xl text-left w-full h-full font-sans"
-                >
-                  <div className="p-4 flex flex-col justify-between h-full w-full space-y-4">
-                    <div className="text-left space-y-1.5">
-                      <div className="flex justify-between items-center w-full">
-                        <span className="text-[9px] uppercase font-bold text-[var(--text-secondary)] font-mono">{acc.role}</span>
-                        <span className={`px-2 py-0.5 rounded text-[8px] font-black uppercase tracking-wider ${
-                          acc.state === "verified"
-                            ? "bg-emerald-500/10 text-emerald-450 border border-emerald-900/30"
-                            : "bg-red-500/10 text-[var(--status-error)] border border-red-900/30"
-                        }`}>
-                          {acc.state}
-                        </span>
-                      </div>
-                      <h4 className="text-sm font-bold text-white">{acc.name}</h4>
-                      <div className="text-[10px] text-[var(--text-secondary)] space-y-0.5">
-                        <p>Company: {acc.company}</p>
-                        <p className="font-mono">Phone: @{acc.phone}</p>
-                      </div>
-                    </div>
+            {accountsError && (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-300">
+                {accountsError}
+              </div>
+            )}
 
-                    <div className="pt-2 border-t border-[var(--border-default)] flex justify-end w-full">
-                      <button
-                        onClick={() => handleToggleSuspension(acc.id)}
-                        className={cn("rounded-lg border px-3 py-1.5 text-xs font-bold cursor-pointer transition-colors", acc.state === "verified" ? "border-red-900/40 text-[var(--status-error)] hover:bg-red-500/10" : "border-emerald-900/40 text-emerald-400 hover:bg-emerald-500/10")}
-                      >
-                        {acc.state === "verified" ? "Suspend Account" : "Unsuspend Account"}
-                      </button>
-                    </div>
-                  </div>
-                </VercelCard>
-              ))}
-            </div>
+            {suspensionActionError && (
+              <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-[var(--status-error)]">
+                {suspensionActionError}
+              </div>
+            )}
+
+            {adminRegistryLoading && accounts.length === 0 && !accountsError ? (
+              <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-raised)]/40 px-4 py-8 text-center text-xs text-[var(--text-secondary)]">
+                Loading account registry...
+              </div>
+            ) : accountsError && accounts.length === 0 ? null : accountsAvailable && !accountsError && accounts.length === 0 ? (
+              <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-raised)]/40 px-4 py-8 text-center text-xs text-[var(--text-secondary)]">
+                No account records available.
+              </div>
+            ) : accounts.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6 w-full">
+                {accounts.map((acc) => {
+                  const isDeletionRequested = acc.state === "deletion_requested";
+                  const isSelf =
+                    String(acc.id) === String(user?.id) ||
+                    (user?.account_id && String(acc.id) === String(user.account_id));
+                  const isOpsTargetingAdmin =
+                    String(acc.role || "").toLowerCase() === "admin" &&
+                    String(user?.role || "").toLowerCase() !== "admin";
+                  const isBusy = suspendingAccountId === acc.id;
+                  const buttonDisabled =
+                    !accountsAvailable ||
+                    isDeletionRequested ||
+                    isSelf ||
+                    isOpsTargetingAdmin ||
+                    isBusy;
+
+                  return (
+                    <VercelCard
+                      key={acc.id}
+                      bordered={true}
+                      glowEffect={true}
+                      animateOnHover={false}
+                      className="p-1 bg-[var(--surface-raised)]/40 rounded-xl text-left w-full h-full font-sans"
+                    >
+                      <div className="p-4 flex flex-col justify-between h-full w-full space-y-4">
+                        <div className="text-left space-y-1.5">
+                          <div className="flex justify-between items-center w-full">
+                            <span className="text-[9px] uppercase font-bold text-[var(--text-secondary)] font-mono">{acc.role}</span>
+                            <span className={`px-2 py-0.5 rounded text-[8px] font-black uppercase tracking-wider ${
+                              acc.state === "verified"
+                                ? "bg-emerald-500/10 text-emerald-450 border border-emerald-900/30"
+                                : isDeletionRequested
+                                ? "bg-amber-500/10 text-amber-400 border border-amber-900/30"
+                                : "bg-red-500/10 text-[var(--status-error)] border border-red-900/30"
+                            }`}>
+                              {acc.state}
+                            </span>
+                          </div>
+                          <h4 className="text-sm font-bold text-white">{acc.name}</h4>
+                          <div className="text-[10px] text-[var(--text-secondary)] space-y-0.5">
+                            <p>Company: {acc.company || "—"}</p>
+                            <p className="font-mono">Phone: {acc.phone && acc.phone !== "—" ? `@${acc.phone}` : "—"}</p>
+                          </div>
+                        </div>
+
+                        <div className="pt-2 border-t border-[var(--border-default)] flex justify-end w-full">
+                          <button
+                            disabled={buttonDisabled}
+                            onClick={() => handleToggleSuspension(acc.id)}
+                            className={cn(
+                              "rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors",
+                              buttonDisabled
+                                ? "border-[var(--border-default)] text-[var(--text-secondary)] opacity-50 cursor-not-allowed"
+                                : acc.state === "verified"
+                                ? "border-red-900/40 text-[var(--status-error)] hover:bg-red-500/10 cursor-pointer"
+                                : "border-emerald-900/40 text-emerald-400 hover:bg-emerald-500/10 cursor-pointer"
+                            )}
+                          >
+                            {isBusy
+                              ? "Updating..."
+                              : isDeletionRequested
+                              ? "Deletion Requested"
+                              : isSelf
+                              ? "Current Session"
+                              : isOpsTargetingAdmin
+                              ? "Admin Protected"
+                              : acc.state === "verified"
+                              ? "Suspend Account"
+                              : "Unsuspend Account"}
+                          </button>
+                        </div>
+                      </div>
+                    </VercelCard>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
         )}
 
@@ -1900,6 +1964,12 @@ STAR Star Plus, TV, Star Network, National Grid, FMCG, 12M reach, ₹10L+, 12000
             {/* OtzTerminal Logger view */}
             <OtzTerminal commands={adminTerminalCommands} className="mb-6 max-w-3xl" />
 
+            {auditLogsError && (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-300">
+                {auditLogsError}
+              </div>
+            )}
+
             <div className="bg-[var(--surface-raised)]/40 border border-[var(--border-default)] rounded-xl overflow-hidden backdrop-blur-md">
               <table className="w-full text-xs text-left">
                 <thead className="bg-[#0B1E3B]/80 text-[9px] font-bold text-[var(--text-secondary)] uppercase tracking-wider border-b border-[var(--border-default)]">
@@ -1911,14 +1981,37 @@ STAR Star Plus, TV, Star Network, National Grid, FMCG, 12M reach, ₹10L+, 12000
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-default)] font-semibold text-[var(--text-secondary)]">
-                  {auditLogs.map((log, idx) => (
-                    <tr key={idx} className="hover:bg-white/[0.04]">
-                      <td className="px-6 py-4 font-mono text-white">{log.actor_id}</td>
-                      <td className="px-6 py-4 uppercase text-[var(--action-primary)] font-bold">{log.action}</td>
-                      <td className="px-6 py-4">{log.entity}</td>
-                      <td className="px-6 py-4 text-right font-mono">{new Date(log.timestamp).toLocaleString()}</td>
+                  {adminRegistryLoading && auditLogs.length === 0 && !auditLogsError ? (
+                    <tr>
+                      <td colSpan={4} className="px-6 py-6 text-center text-[var(--text-secondary)]">
+                        Loading audit logs...
+                      </td>
                     </tr>
-                  ))}
+                  ) : auditLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-6 py-6 text-center text-[var(--text-secondary)]">
+                        {auditLogsError
+                          ? "Audit logs unavailable."
+                          : auditLogsAvailable
+                          ? "No audit log events recorded yet."
+                          : "Audit logs unavailable."}
+                      </td>
+                    </tr>
+                  ) : (
+                    auditLogs.map((log, idx) => {
+                      const rawTs = log.timestamp || log.created_at;
+                      return (
+                        <tr key={log.id || idx} className="hover:bg-white/[0.04]">
+                          <td className="px-6 py-4 font-mono text-white">{log.actor_id}</td>
+                          <td className="px-6 py-4 uppercase text-[var(--action-primary)] font-bold">{log.action}</td>
+                          <td className="px-6 py-4">{log.entity}</td>
+                          <td className="px-6 py-4 text-right font-mono">
+                            {rawTs ? new Date(rawTs).toLocaleString() : "—"}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
             </div>

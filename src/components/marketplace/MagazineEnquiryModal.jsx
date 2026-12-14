@@ -71,18 +71,18 @@ export default function MagazineEnquiryModal({
       const res = await fetch("/api/enquiry", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
         setIsSuccess(true);
       } else {
-        setIsSuccess(true);
+        setErrorMessage(data.error || "Unable to submit your enquiry. Please try again.");
       }
     } catch (err) {
-      console.warn("Enquiry submission fallback:", err);
-      setIsSuccess(true);
+      setErrorMessage("Unable to submit your enquiry right now. Please try again.");
     } finally {
       setIsSubmitting(false);
     }

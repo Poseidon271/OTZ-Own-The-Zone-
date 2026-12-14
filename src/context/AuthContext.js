@@ -14,21 +14,17 @@ export function AuthProvider({ children }) {
   const [mounted, setMounted] = useState(false);
   const [toast, setToast] = useState(null);
 
-  // Sync state changes across tabs/windows and verify session
-  const syncSession = useCallback(async (customToken = null, customUser = null) => {
+  // Sync state changes across tabs/windows and verify server session via httpOnly cookie
+  const syncSession = useCallback(async (_unused = null, customUser = null) => {
     try {
-      const storedToken =
-        customToken ||
-        (typeof window !== "undefined" ? localStorage.getItem("otz_token") : null);
-
-      const headers = { "Content-Type": "application/json" };
-      if (storedToken) {
-        headers["Authorization"] = `Bearer ${storedToken}`;
+      if (typeof window !== "undefined") {
+        localStorage.removeItem("otz_token");
       }
 
       const res = await fetch("/api/auth", {
         method: "POST",
-        headers,
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ action: "get-session" }),
       });
       const data = await res.json();
@@ -36,14 +32,9 @@ export function AuthProvider({ children }) {
         setUser(data.user);
         if (typeof window !== "undefined") {
           localStorage.setItem("otz_user", JSON.stringify(data.user));
-          if (storedToken) {
-            localStorage.setItem("otz_token", storedToken);
-            document.cookie = `otz_session=${storedToken}; path=/; max-age=2592000; SameSite=Lax;`;
-            document.cookie = `otz_token=${storedToken}; path=/; max-age=2592000; SameSite=Lax;`;
-          }
         }
       } else if (customUser) {
-        // Fallback user if server sync has slight latency
+        // Fallback user if server sync has slight latency during OAuth transition
         const fallbackUser = {
           id: customUser.id,
           account_id: customUser.id,
@@ -51,7 +42,7 @@ export function AuthProvider({ children }) {
           name: customUser.user_metadata?.full_name || customUser.user_metadata?.name || customUser.email?.split("@")[0] || "User",
           phone: customUser.user_metadata?.phone || "",
           company: customUser.user_metadata?.company || "Personal Account",
-          role: customUser.user_metadata?.role || "brand",
+          role: customUser.user_metadata?.role === "host" ? "host" : "brand",
           state: "verified"
         };
         setUser(fallbackUser);
@@ -74,54 +65,40 @@ export function AuthProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    // 1. Eager restore from localStorage for instant snappy UI without flicker
+    // 1. Eager restore from localStorage via microtask to avoid sync effect setState
     if (typeof window !== "undefined") {
-      try {
-        const savedUserStr = localStorage.getItem("otz_user");
-        if (savedUserStr) {
-          const savedUser = JSON.parse(savedUserStr);
-          if (savedUser && savedUser.id) {
-            setUser(savedUser);
+      queueMicrotask(() => {
+        try {
+          const savedUserStr = localStorage.getItem("otz_user");
+          if (savedUserStr) {
+            const savedUser = JSON.parse(savedUserStr);
+            if (savedUser && savedUser.id) {
+              setUser(savedUser);
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      });
     }
 
     // 2. Validate authoritative session with server
-    syncSession();
+    queueMicrotask(() => {
+      syncSession();
+    });
 
-    // 3. Supabase Auth state listener if configured
+    // 3. Supabase Auth state listener (for OAuth / recovery transitions only; no localStorage otz_token)
     let authSubscription = null;
     if (isSupabaseConfigured()) {
-      supabase.auth.getSession().then(({ data: { session: currentSession } }) => {
-        if (currentSession) {
-          setSession(currentSession);
-          if (typeof window !== "undefined") {
-            localStorage.setItem("otz_token", currentSession.access_token);
-            document.cookie = `otz_session=${currentSession.access_token}; path=/; max-age=2592000; SameSite=Lax;`;
-            document.cookie = `otz_token=${currentSession.access_token}; path=/; max-age=2592000; SameSite=Lax;`;
-          }
-        }
-      });
-
       const { data: { subscription } } = supabase.auth.onAuthStateChange(
         async (event, newSession) => {
-          setSession(newSession);
-          if (newSession?.user) {
-            if (typeof window !== "undefined") {
-              localStorage.setItem("otz_token", newSession.access_token);
-              document.cookie = `otz_session=${newSession.access_token}; path=/; max-age=2592000; SameSite=Lax;`;
-              document.cookie = `otz_token=${newSession.access_token}; path=/; max-age=2592000; SameSite=Lax;`;
-            }
-            syncSession(newSession.access_token, newSession.user);
+          setSession(null);
+          if (newSession?.user && event !== "INITIAL_SESSION") {
+            syncSession(null, newSession.user);
           } else if (event === "SIGNED_OUT") {
             setUser(null);
             setSession(null);
             if (typeof window !== "undefined") {
               localStorage.removeItem("otz_user");
               localStorage.removeItem("otz_token");
-              document.cookie = "otz_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT;";
-              document.cookie = "otz_token=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT;";
             }
           }
         }
@@ -159,56 +136,30 @@ export function AuthProvider({ children }) {
     setToast({ message, type });
   };
 
-  // 1. Password / Supabase Login
+  // 1. Password / Supabase Login (httpOnly cookie via authoritative server authentication)
   const loginWithPassword = async (email, password) => {
     try {
       const cleanEmail = (email || "").trim().toLowerCase();
-      let sbToken = null;
-
-      // Attempt client-side Supabase login first if configured
-      if (isSupabaseConfigured()) {
-        try {
-          const { data: sbData, error: sbErr } = await supabase.auth.signInWithPassword({
-            email: cleanEmail,
-            password,
-          });
-          if (!sbErr && sbData?.session) {
-            setSession(sbData.session);
-            sbToken = sbData.session.access_token;
-          }
-        } catch (sbErr) {
-          console.warn("Supabase Auth direct sign-in fallback:", sbErr);
-        }
-      }
-
-      // Sync with server session
-      const headers = { "Content-Type": "application/json" };
-      if (sbToken) {
-        headers["Authorization"] = `Bearer ${sbToken}`;
-      }
 
       const res = await fetch("/api/auth", {
         method: "POST",
-        headers,
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ action: "login-password", email: cleanEmail, password }),
       });
       const data = await res.json();
       if (res.ok && data.success && data.user) {
+        setSession(null);
         setUser(data.user);
         setLoading(false);
-        const activeToken = sbToken || data.token;
         if (typeof window !== "undefined") {
           localStorage.setItem("otz_user", JSON.stringify(data.user));
-          if (activeToken) {
-            localStorage.setItem("otz_token", activeToken);
-            document.cookie = `otz_session=${activeToken}; path=/; max-age=2592000; SameSite=Lax;`;
-            document.cookie = `otz_token=${activeToken}; path=/; max-age=2592000; SameSite=Lax;`;
-          }
+          localStorage.removeItem("otz_token");
         }
         setIsAuthModalOpen(false);
         showToast(`Welcome back, ${data.user.name || "Member"}!`);
         window.dispatchEvent(new Event("auth-state-change"));
-        return { success: true, user: data.user, token: activeToken };
+        return { success: true, user: data.user };
       }
       return data;
     } catch (err) {
@@ -216,48 +167,19 @@ export function AuthProvider({ children }) {
     }
   };
 
-  // 2. Email & Password Sign Up
+  // 2. Email & Password Sign Up (httpOnly cookie via single authoritative server signup)
   const signUpWithPassword = async ({ name, email, password, phone = "", company = "", role = "brand" }) => {
     try {
       const cleanEmail = (email || "").trim().toLowerCase();
       const cleanName = (name || "").trim();
       const cleanPhone = (phone || "").trim();
       const cleanCompany = (company || "").trim() || "Personal Account";
+      const safeRole = role === "host" ? "host" : "brand";
 
-      // 1. Try client-side Supabase Auth signUp if configured
-      if (isSupabaseConfigured()) {
-        try {
-          const { data: sbSignUp, error: sbErr } = await supabase.auth.signUp({
-            email: cleanEmail,
-            password,
-            options: {
-              data: {
-                full_name: cleanName,
-                name: cleanName,
-                phone: cleanPhone,
-                company: cleanCompany,
-                role
-              },
-              emailRedirectTo: typeof window !== "undefined" ? `${window.location.origin}/auth/callback` : undefined
-            }
-          });
-
-          if (sbErr) {
-            return { error: sbErr.message };
-          }
-
-          if (sbSignUp?.session) {
-            setSession(sbSignUp.session);
-          }
-        } catch (sbEx) {
-          console.warn("Client-side signup notice:", sbEx);
-        }
-      }
-
-      // 2. Register & sync with server API
       const res = await fetch("/api/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           action: "signup",
           name: cleanName,
@@ -265,26 +187,36 @@ export function AuthProvider({ children }) {
           password,
           phone: cleanPhone,
           company: cleanCompany,
-          role
+          role: safeRole,
         })
       });
 
       const data = await res.json();
       if (res.ok && data.success && data.user) {
-        setUser(data.user);
-        setLoading(false);
-        if (typeof window !== "undefined") {
-          localStorage.setItem("otz_user", JSON.stringify(data.user));
-          if (data.token) {
-            localStorage.setItem("otz_token", data.token);
-            document.cookie = `otz_session=${data.token}; path=/; max-age=2592000; SameSite=Lax;`;
-            document.cookie = `otz_token=${data.token}; path=/; max-age=2592000; SameSite=Lax;`;
+        setSession(null);
+        const isSignedIn = Boolean(data.authenticated || !data.requiresEmailConfirmation);
+        if (isSignedIn) {
+          setUser(data.user);
+          if (typeof window !== "undefined") {
+            localStorage.setItem("otz_user", JSON.stringify(data.user));
+            localStorage.removeItem("otz_token");
           }
+          window.dispatchEvent(new Event("auth-state-change"));
         }
+
+        setLoading(false);
         setIsAuthModalOpen(false);
-        showToast(`Account created! Welcome to OTZ, ${data.user.name}.`);
-        window.dispatchEvent(new Event("auth-state-change"));
-        return { success: true, user: data.user };
+        showToast(
+          isSignedIn
+            ? `Account created! Welcome to OTZ, ${data.user.name}.`
+            : data.message || "Account created. Please verify your email."
+        );
+        return {
+          success: true,
+          requiresEmailConfirmation: Boolean(data.requiresEmailConfirmation),
+          message: data.message,
+          user: data.user,
+        };
       }
       return data;
     } catch (err) {
@@ -340,7 +272,7 @@ export function AuthProvider({ children }) {
 
       if (isSupabaseConfigured()) {
         const redirectTo = typeof window !== "undefined" 
-          ? `${window.location.origin}/reset-password` 
+          ? `${window.location.origin}/auth/callback?type=recovery&next=${encodeURIComponent("/reset-password")}` 
           : "/reset-password";
 
         const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
@@ -368,7 +300,20 @@ export function AuthProvider({ children }) {
         return { error: "Password must be at least 6 characters long." };
       }
 
-      if (isSupabaseConfigured()) {
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ action: "update-password", newPassword }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showToast("Password updated successfully!");
+        return { success: true };
+      }
+
+      if (res.status === 401 && isSupabaseConfigured()) {
         const { error } = await supabase.auth.updateUser({
           password: newPassword,
         });
@@ -381,7 +326,7 @@ export function AuthProvider({ children }) {
         return { success: true };
       }
 
-      return { error: "Password update unavailable." };
+      return { error: data.error || "Failed to update password." };
     } catch (err) {
       return { error: "Failed to update password." };
     }
@@ -390,15 +335,10 @@ export function AuthProvider({ children }) {
   // 6. Update User Profile
   const updateProfile = async (profileData) => {
     try {
-      const storedToken = typeof window !== "undefined" ? localStorage.getItem("otz_token") : null;
-      const headers = { "Content-Type": "application/json" };
-      if (storedToken) {
-        headers["Authorization"] = `Bearer ${storedToken}`;
-      }
-
       const res = await fetch("/api/profile", {
         method: "POST",
-        headers,
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ action: "update-profile", ...profileData })
       });
 
@@ -424,6 +364,7 @@ export function AuthProvider({ children }) {
       const res = await fetch("/api/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ action: "request-otp", phone }),
       });
       return await res.json();
@@ -437,6 +378,7 @@ export function AuthProvider({ children }) {
       const res = await fetch("/api/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ action: "verify-otp", userId, code }),
       });
       const data = await res.json();
@@ -445,11 +387,7 @@ export function AuthProvider({ children }) {
         setLoading(false);
         if (typeof window !== "undefined") {
           localStorage.setItem("otz_user", JSON.stringify(data.user));
-          if (data.token) {
-            localStorage.setItem("otz_token", data.token);
-            document.cookie = `otz_session=${data.token}; path=/; max-age=2592000; SameSite=Lax;`;
-            document.cookie = `otz_token=${data.token}; path=/; max-age=2592000; SameSite=Lax;`;
-          }
+          localStorage.removeItem("otz_token");
         }
         setIsAuthModalOpen(false);
         showToast(`Welcome back, ${data.user.name}!`);
@@ -473,15 +411,10 @@ export function AuthProvider({ children }) {
         }
       }
 
-      const storedToken = typeof window !== "undefined" ? localStorage.getItem("otz_token") : null;
-      const headers = { "Content-Type": "application/json" };
-      if (storedToken) {
-        headers["Authorization"] = `Bearer ${storedToken}`;
-      }
-
       await fetch("/api/auth", {
         method: "POST",
-        headers,
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ action: "logout" }),
       });
       setUser(null);
@@ -490,8 +423,6 @@ export function AuthProvider({ children }) {
       if (typeof window !== "undefined") {
         localStorage.removeItem("otz_user");
         localStorage.removeItem("otz_token");
-        document.cookie = "otz_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT;";
-        document.cookie = "otz_token=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT;";
       }
       showToast("Logged out successfully.", "info");
 

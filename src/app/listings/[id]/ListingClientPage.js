@@ -1,12 +1,17 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import Navbar from "@/components/Navbar";
 import MdiIcon from "@/components/MdiIcon";
+import { useAuth } from "@/context/AuthContext";
+import { useBag } from "@/context/BagContext";
 
 export default function ListingClientPage({ listing }) {
   const router = useRouter();
+  const { user } = useAuth();
+  const { addToBag, removeFromBag, isInBag } = useBag();
+  const isSaved = isInBag(listing.id);
 
   // State
   const [selectedFormat, setSelectedFormat] = useState(listing.formats?.[0] || "");
@@ -22,22 +27,28 @@ export default function ListingClientPage({ listing }) {
   const [loading, setLoading] = useState(false);
   const [enquirySent, setEnquirySent] = useState(false);
   const [error, setError] = useState("");
-  const [user, setUser] = useState(null);
 
-  // Load session
-  useEffect(() => {
-    fetch("/api/auth", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "get-session" })
-    })
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.user) {
-          setUser(data.user);
-        }
+  const handleToggleSave = () => {
+    if (isSaved) {
+      removeFromBag(listing.id);
+    } else {
+      addToBag({
+        id: listing.id,
+        title: listing.title,
+        name: listing.title,
+        price: typeof listing.raw_price === "number" ? listing.raw_price : 0,
+        dailyRate: typeof listing.raw_price === "number" ? listing.raw_price : 0,
+        reach: listing.visibility_metric || "Verified Reach",
+        location: Array.isArray(listing.geography) ? listing.geography.join(", ") : "National",
+        image: listing.image_url || "",
+        category: listing.media_type || "Media",
+        subCategory: listing.media_type || "Listing",
+        mediaType: listing.media_type || "Media",
+        specs: selectedFormat || listing.specs || "Standard Placement",
+        languages: Array.isArray(listing.language) ? listing.language : [],
       });
-  }, []);
+    }
+  };
 
   const handleTierSelect = (tier) => {
     setSelectedTier(tier);
@@ -72,6 +83,7 @@ export default function ListingClientPage({ listing }) {
       const res = await fetch("/api/enquiry", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           type: listing.media_type === "Event or Venue" ? "sponsorship" : "listing",
           source: `listing-detail-${listing.id}`,
@@ -333,6 +345,15 @@ export default function ListingClientPage({ listing }) {
                         <span>{user ? "Submit Demand Enquiry" : "Login to Submit Enquiry"}</span>
                       </>
                     )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleSave}
+                    className="btn-secondary w-full text-xs font-bold flex items-center justify-center gap-2"
+                  >
+                    <MdiIcon name={isSaved ? "bookmark-check" : "bookmark-outline"} className="text-base text-[var(--action-primary)]" />
+                    <span>{isSaved ? "Saved in Your Shortlist" : "Save Space to Shortlist"}</span>
                   </button>
 
                   {!user && (

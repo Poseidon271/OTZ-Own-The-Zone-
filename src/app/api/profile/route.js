@@ -2,7 +2,14 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { db } from "@/lib/db";
 import { getSupabaseServer, isServerSupabaseConfigured } from "@/lib/supabaseServer";
-import { getSessionUser } from "@/lib/serverAuth";
+import {
+  enforceCsrf,
+  getSessionUser,
+  isAdminOrOps,
+  revokeAdminSessionsByEmail,
+  sanitizePublicRole,
+} from "@/lib/serverAuth";
+import { buildOwnerOrFilter, isProduction, isValidUuid } from "@/lib/env";
 
 export async function GET(request) {
   try {
@@ -11,29 +18,38 @@ export async function GET(request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    let profile = user.profile;
+    let profile = user.profile || null;
 
-    if (isServerSupabaseConfigured()) {
-      try {
+    if (isValidUuid(user.id)) {
+      if (!isServerSupabaseConfigured()) {
+        if (isProduction()) {
+          return NextResponse.json(
+            { error: "Database service is not configured." },
+            { status: 503 }
+          );
+        }
+      } else {
         const supabase = getSupabaseServer();
-        const { data: profData } = await supabase
+        const { data: profData, error: profErr } = await supabase
           .from("profiles")
           .select("*")
           .eq("id", user.id)
           .maybeSingle();
 
+        if (profErr) {
+          console.error("Supabase GET profile error:", profErr.message);
+          return NextResponse.json({ error: "Failed to load profile." }, { status: 500 });
+        }
         if (profData) {
           profile = profData;
         }
-      } catch (e) {
-        console.warn("Supabase profile fetch notice:", e);
       }
     }
 
     return NextResponse.json({
       success: true,
       user,
-      profile
+      profile,
     });
   } catch (error) {
     console.error("Profile GET Error:", error);
@@ -43,6 +59,8 @@ export async function GET(request) {
 
 export async function POST(request) {
   try {
+    const csrfError = enforceCsrf(request);
+    if (csrfError) return csrfError;
     const user = await getSessionUser(request);
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -51,7 +69,7 @@ export async function POST(request) {
     const body = await request.json();
     const { action } = body;
 
-    // 1. UPDATE USER / BRAND PROFILE
+    // 1. UPDATE USER / BRAND PROFILE (never allows updating role)
     if (action === "update-profile") {
       const {
         name,
@@ -63,7 +81,7 @@ export async function POST(request) {
         primary_goal,
         budget_band,
         geography,
-        timeline
+        timeline,
       } = body;
 
       const updatedName = (full_name || name || user.name || "").trim();
@@ -80,131 +98,253 @@ export async function POST(request) {
         budget_band: budget_band || "",
         geography: geography || "",
         timeline: timeline || "",
-        updated_at: new Date().toISOString()
+        updated_at: new Date().toISOString(),
       };
 
-      let updatedProfile = null;
-
-      // Update Supabase profiles table
       if (isServerSupabaseConfigured()) {
-        try {
-          const supabase = getSupabaseServer();
-          const { data: sbProfile, error: sbError } = await supabase
+        if (!isValidUuid(user.id)) {
+          return NextResponse.json(
+            { error: "Profile updates require a Supabase-authenticated user account." },
+            { status: 400 }
+          );
+        }
+
+        const supabase = getSupabaseServer();
+
+        // Update existing profile row without modifying `role`
+        const { data: updatedProf, error: updateErr } = await supabase
+          .from("profiles")
+          .update(profileData)
+          .eq("id", user.id)
+          .select()
+          .maybeSingle();
+
+        if (updateErr) {
+          console.error("Supabase profile update error:", updateErr.message);
+          return NextResponse.json({ error: "Failed to save profile changes." }, { status: 500 });
+        }
+
+        let finalProfile = updatedProf;
+        if (!finalProfile) {
+          const { data: insertedProf, error: insertErr } = await supabase
             .from("profiles")
-            .upsert([
+            .insert([
               {
                 id: user.id,
                 email: user.email,
-                ...profileData
-              }
-            ], { onConflict: "id" })
+                role: isAdminOrOps(user) ? user.role : sanitizePublicRole(user.role),
+                ...profileData,
+              },
+            ])
             .select()
-            .maybeSingle();
+            .single();
 
-          if (!sbError && sbProfile) {
-            updatedProfile = sbProfile;
+          if (insertErr) {
+            console.error("Supabase profile insert error:", insertErr.message);
+            return NextResponse.json(
+              { error: "Failed to initialize profile changes." },
+              { status: 500 }
+            );
           }
-        } catch (sbErr) {
-          console.warn("Supabase profile update fallback:", sbErr);
+          finalProfile = insertedProf;
         }
+
+        return NextResponse.json({
+          success: true,
+          profile: finalProfile,
+          user: {
+            ...user,
+            name: updatedName,
+            phone: updatedPhone,
+            company: updatedCompany,
+            profile: finalProfile,
+          },
+        });
       }
 
-      // Update local db fallback
+      if (isProduction()) {
+        return NextResponse.json(
+          { error: "Database service is not configured." },
+          { status: 503 }
+        );
+      }
+
+      // Development-only FileDb fallback
       const localProfile = db.find("brand_profiles", "account_id", user.account_id || user.id);
       if (localProfile) {
         db.update("brand_profiles", "account_id", user.account_id || user.id, profileData);
       } else {
         db.insert("brand_profiles", {
           account_id: user.account_id || user.id,
-          ...profileData
+          ...profileData,
         });
       }
 
-      // Update local user record
       const localUser = db.find("users", "id", user.id);
       if (localUser) {
         db.update("users", "id", user.id, {
           name: updatedName,
-          phone: updatedPhone
+          phone: updatedPhone,
         });
       }
 
-      // Log audit trail
-      db.insert("audit_logs", {
-        actor_id: user.id,
-        action: "update_profile",
-        entity: "profiles",
-        after: profileData,
-        timestamp: new Date().toISOString()
-      });
+      try {
+        db.insert("audit_logs", {
+          actor_id: user.id,
+          action: "update_profile",
+          entity: "profiles",
+          after: profileData,
+          timestamp: new Date().toISOString(),
+        });
+      } catch (_) {}
 
       return NextResponse.json({
         success: true,
-        profile: updatedProfile || profileData,
+        profile: profileData,
         user: {
           ...user,
           name: updatedName,
           phone: updatedPhone,
           company: updatedCompany,
-          profile: updatedProfile || profileData
-        }
+          profile: profileData,
+        },
       });
     }
 
     // 2. DELETE ACCOUNT (DPDP compliance)
     if (action === "delete-account") {
-      const accountId = user.account_id || user.id;
-      
-      // Mark local sessions as revoked
-      const sessions = db.get("sessions", (s) => s.user_id === user.id);
-      sessions.forEach((s) => {
-        db.update("sessions", "id", s.id, { revoked_at: new Date().toISOString() });
-      });
+      const requestedAt = new Date().toISOString();
 
-      // Update local account status to deleted / suspended
-      db.update("accounts", "id", accountId, { state: "suspended", deleted_at: new Date().toISOString() });
+      if (isServerSupabaseConfigured() && isValidUuid(user.id)) {
+        const supabase = getSupabaseServer();
+        const { data: rpcRes, error: rpcErr } = await supabase.rpc(
+          "otz_request_account_deletion_with_audit",
+          { p_user_id: user.id }
+        );
 
-      // Log administrative audit
-      db.insert("audit_logs", {
-        actor_id: user.id,
-        action: "request_account_deletion",
-        entity: "accounts",
-        after: { id: accountId, state: "suspended", delete_requested_at: new Date().toISOString() },
-        timestamp: new Date().toISOString()
-      });
+        if (rpcErr) {
+          console.error(
+            "Supabase delete-account RPC error:",
+            rpcErr.code || "",
+            rpcErr.message || rpcErr
+          );
+          const code = String(rpcErr.code || "");
+          if (code === "P0002") {
+            return NextResponse.json({ error: "Account not found." }, { status: 404 });
+          }
+          if (code === "22023") {
+            return NextResponse.json(
+              { error: rpcErr.message || "Invalid account deletion request." },
+              { status: 400 }
+            );
+          }
+          return NextResponse.json(
+            { error: "Failed to record account deletion request." },
+            { status: 503 }
+          );
+        }
 
-      // Clear session cookie
+        if (!rpcRes || typeof rpcRes !== "object" || rpcRes.state !== "deletion_requested") {
+          return NextResponse.json(
+            { error: "Failed to record account deletion request." },
+            { status: 503 }
+          );
+        }
+      } else if (isProduction() && isValidUuid(user.id)) {
+        return NextResponse.json(
+          { error: "Database service is not configured." },
+          { status: 503 }
+        );
+      } else if (!isProduction()) {
+        const accountId = user.account_id || user.id;
+        const sessions = db.get("sessions", (s) => s.user_id === user.id);
+        sessions.forEach((s) => {
+          db.update("sessions", "id", s.id, { revoked_at: requestedAt });
+        });
+        db.update("accounts", "id", accountId, {
+          state: "suspended",
+          deleted_at: requestedAt,
+        });
+        try {
+          db.insert("audit_logs", {
+            actor_id: user.id,
+            action: "request_account_deletion",
+            entity: "accounts",
+            after: { id: accountId, state: "suspended", delete_requested_at: requestedAt },
+            timestamp: requestedAt,
+          });
+        } catch (_) {}
+      }
+
+      await revokeAdminSessionsByEmail(user.email, "account_deletion_requested");
+
       const cookieStore = await cookies();
       cookieStore.set("otz_session", "", { expires: new Date(0), path: "/" });
       cookieStore.set("otz_token", "", { expires: new Date(0), path: "/" });
 
-      return NextResponse.json({ success: true, message: "Account deletion requested. 30-day retention window holds." });
+      return NextResponse.json({
+        success: true,
+        message: "Account deletion requested. 30-day retention window holds.",
+      });
     }
 
     // 3. EXPORT DATA (DPDP compliance)
     if (action === "export-data") {
       let brandRequests = [];
       let enquiries = [];
+      let savedListings = [];
 
       if (isServerSupabaseConfigured()) {
-        try {
-          const supabase = getSupabaseServer();
-          const { data: brData } = await supabase
+        const supabase = getSupabaseServer();
+        const brFilter = buildOwnerOrFilter(user, "email");
+        const enqFilter = buildOwnerOrFilter(user, "user_email");
+
+        if (brFilter) {
+          const { data: brData, error: brErr } = await supabase
             .from("brand_requests")
             .select("*")
-            .or(`user_id.eq.${user.id},email.eq.${user.email}`);
-          if (brData) brandRequests = brData;
+            .or(brFilter);
+          if (brErr) {
+            console.error("Export brand_requests error:", brErr.message);
+            return NextResponse.json({ error: "Failed to export account data." }, { status: 500 });
+          }
+          brandRequests = brData || [];
+        }
 
-          const { data: enqData } = await supabase
+        if (enqFilter) {
+          const { data: enqData, error: enqErr } = await supabase
             .from("enquiries")
             .select("*")
-            .or(`user_id.eq.${user.id},user_email.eq.${user.email}`);
-          if (enqData) enquiries = enqData;
-        } catch (_) {}
-      }
+            .or(enqFilter);
+          if (enqErr) {
+            console.error("Export enquiries error:", enqErr.message);
+            return NextResponse.json({ error: "Failed to export account data." }, { status: 500 });
+          }
+          enquiries = enqData || [];
+        }
 
-      if (enquiries.length === 0) {
-        enquiries = db.get("enquiries", (e) => e.account_id === user.account_id || e.user_id === user.id) || [];
+        if (isValidUuid(user.id)) {
+          const { data: savedData, error: savedErr } = await supabase
+            .from("saved_listings")
+            .select("*")
+            .eq("user_id", user.id);
+          if (savedErr) {
+            console.error("Export saved_listings error:", savedErr.message);
+            return NextResponse.json({ error: "Failed to export account data." }, { status: 500 });
+          }
+          savedListings = savedData || [];
+        }
+      } else if (isProduction()) {
+        return NextResponse.json(
+          { error: "Database service is not configured." },
+          { status: 503 }
+        );
+      } else {
+        enquiries =
+          db.get(
+            "enquiries",
+            (e) => e.account_id === user.account_id || e.user_id === user.id
+          ) || [];
       }
 
       const exportPayload = {
@@ -215,11 +355,12 @@ export async function POST(request) {
           email: user.email,
           phone: user.phone,
           role: user.role,
-          company: user.company
+          company: user.company,
         },
         profile: user.profile || null,
-        enquiries: enquiries || [],
-        brand_requests: brandRequests || []
+        enquiries,
+        brand_requests: brandRequests,
+        saved_listings: savedListings,
       };
 
       return NextResponse.json({ success: true, data: exportPayload });
@@ -231,4 +372,3 @@ export async function POST(request) {
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
-

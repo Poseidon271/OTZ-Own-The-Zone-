@@ -21,6 +21,7 @@ function ForBrandsContent() {
         const authRes = await fetch("/api/auth", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          credentials: "include",
           body: JSON.stringify({ action: "get-session" })
         });
         const authData = await authRes.json();

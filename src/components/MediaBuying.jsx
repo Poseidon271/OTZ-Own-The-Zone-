@@ -17,7 +17,6 @@ import {
   CheckCircle,
   Tag
 } from "lucide-react";
-import { supabase, isSupabaseConfigured } from "@/lib/supabaseClient";
 import { useAuth } from "@/context/AuthContext";
 
 export const MEDIA_CHANNELS = [
@@ -167,17 +166,18 @@ export default function MediaBuying({ initialChannel = "" }) {
     targetAudiences: []
   });
 
-  useEffect(() => {
-    if (user) {
-      setFormData((prev) => ({
-        ...prev,
-        name: prev.name || user.name || "",
-        phone: prev.phone || user.phone || "",
-        email: prev.email || user.email || "",
-        company: prev.company || user.company || ""
-      }));
-    }
-  }, [user]);
+  const [syncedUserKey, setSyncedUserKey] = useState(user?.id || user?.email || null);
+  const currentUserKey = user?.id || user?.email || null;
+  if (user && currentUserKey !== syncedUserKey) {
+    setSyncedUserKey(currentUserKey);
+    setFormData((prev) => ({
+      ...prev,
+      name: prev.name || user.name || "",
+      phone: prev.phone || user.phone || "",
+      email: prev.email || user.email || "",
+      company: prev.company || user.company || ""
+    }));
+  }
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -253,7 +253,6 @@ export default function MediaBuying({ initialChannel = "" }) {
     setFormError("");
 
     const insertPayload = {
-      user_id: user?.id || null,
       name: formData.name.trim(),
       company_name: formData.company.trim(),
       email: formData.email.trim().toLowerCase(),
@@ -263,74 +262,27 @@ export default function MediaBuying({ initialChannel = "" }) {
         industry: formData.industry,
         target_audiences: formData.targetAudiences,
         targetAudiences: formData.targetAudiences
-      },
-      status: "New"
+      }
     };
 
-    let savedToCloud = false;
-
-    // 1. Direct Supabase Cloud Insertion (Public Anon RLS Policy)
-    if (isSupabaseConfigured()) {
-      try {
-        const { data: sbData, error: sbError } = await supabase
-          .from("brand_requests")
-          .insert([
-            {
-              user_id: user?.id || null,
-              name: insertPayload.name,
-              company_name: insertPayload.company_name,
-              phone: insertPayload.phone,
-              email: insertPayload.email,
-              media_channel: insertPayload.media_channel,
-              request_details: insertPayload.request_details,
-              status: "New"
-            }
-          ])
-          .select();
-
-        if (!sbError && sbData && sbData.length > 0) {
-          savedToCloud = true;
-        } else if (sbError) {
-          console.warn("Direct Supabase brand_requests insert notice:", sbError.message || sbError);
-        }
-      } catch (sbEx) {
-        console.warn("Direct Supabase client exception:", sbEx);
-      }
-    }
-
-    // 2. Server API Route Insertion (Serverless Supabase Client)
     try {
-      const storedToken = typeof window !== "undefined" ? localStorage.getItem("otz_token") : null;
-      const headers = { "Content-Type": "application/json" };
-      if (storedToken) headers["Authorization"] = `Bearer ${storedToken}`;
-
       const res = await fetch("/api/brand-requests", {
         method: "POST",
-        headers,
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify(insertPayload)
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
-        savedToCloud = true;
-      } else if (!savedToCloud) {
+        setSubmitted(true);
+      } else {
         setFormError(data.error || "Unable to submit your proposal request right now. Please try again.");
-        setIsSubmitting(false);
-        return;
       }
     } catch (err) {
-      if (!savedToCloud) {
-        setFormError("Unable to submit your proposal request right now. Please try again.");
-        setIsSubmitting(false);
-        return;
-      }
-    }
-
-    setIsSubmitting(false);
-    if (savedToCloud) {
-      setSubmitted(true);
-    } else {
       setFormError("Unable to submit your proposal request right now. Please try again.");
+    } finally {
+      setIsSubmitting(false);
     }
   };
 

@@ -9,14 +9,6 @@ import { useAuth } from "@/context/AuthContext";
 import { useBag } from "@/context/BagContext";
 import { ColumnLines } from "@/components/scrollx/column-lines";
 import { ShinyButton } from "@/components/scrollx/shiny-button";
-import {
-  getHostDashboardData,
-  getHostListings,
-  getHostLeads,
-  getHostBookings,
-  getHostAnalytics,
-  getHostRecentActivity
-} from "@/lib/hostDashboardService";
 
 function DashboardContent() {
   const router = useRouter();
@@ -26,12 +18,12 @@ function DashboardContent() {
 
   const tabParam = searchParams?.get("tab");
   const [activeTab, setActiveTab] = useState(tabParam || "overview");
+  const [prevTabParam, setPrevTabParam] = useState(tabParam);
 
-  useEffect(() => {
-    if (tabParam) {
-      setActiveTab(tabParam);
-    }
-  }, [tabParam]);
+  if (tabParam && tabParam !== prevTabParam) {
+    setPrevTabParam(tabParam);
+    setActiveTab(tabParam);
+  }
 
   // Data states
   const [enquiries, setEnquiries] = useState([]);
@@ -62,87 +54,119 @@ function DashboardContent() {
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
-  // Host Dashboard states
-  const [hostDashboardOverview, setHostDashboardOverview] = useState(null);
-  const [hostDashboardListings, setHostDashboardListings] = useState([]);
-  const [hostDashboardLeads, setHostDashboardLeads] = useState([]);
-  const [hostDashboardBookings, setHostDashboardBookings] = useState([]);
-  const [hostDashboardRecentActivity, setHostDashboardRecentActivity] = useState([]);
+  // Real Host Inventory & Listing Submission states
+  const [hostListings, setHostListings] = useState([]);
+  const [dataError, setDataError] = useState("");
+  const [submitForm, setSubmitForm] = useState({
+    title: "",
+    media_type: "OOH",
+    parent_network: "",
+    geography: "",
+    niche_tags: "",
+    language: "English, Hindi",
+    formats: "Static Display, Full Wrap",
+    visibility_metric: "",
+    reach_source: "OTZ Media Audit",
+    price_band: "₹50,000 - ₹2,00,000",
+    raw_price: "",
+    specs: "",
+    image_url: "",
+  });
+  const [submitLoading, setSubmitLoading] = useState(false);
+  const [submitError, setSubmitError] = useState("");
 
-  // Fetch all user activity and requests
+  // Fetch all user activity and requests via real httpOnly authenticated APIs
   const loadUserActivity = useCallback(async () => {
     if (!user) return;
     setDataLoading(true);
+    setDataError("");
+
+    const errors = [];
 
     try {
       // 1. Load Enquiries
-      const enqRes = await fetch("/api/enquiry");
-      const enqData = await enqRes.json();
-      if (enqData.enquiries) {
+      const enqRes = await fetch("/api/enquiry", { credentials: "include" });
+      const enqData = await enqRes.json().catch(() => ({}));
+      if (enqRes.ok && Array.isArray(enqData.enquiries)) {
         setEnquiries(enqData.enquiries);
+      } else if (!enqRes.ok) {
+        errors.push(enqData.error || "Unable to load enquiries.");
       }
 
       // 2. Load Brand Media Requests
-      const brRes = await fetch("/api/brand-requests");
-      const brData = await brRes.json();
-      if (brData.brand_requests) {
+      const brRes = await fetch("/api/brand-requests", { credentials: "include" });
+      const brData = await brRes.json().catch(() => ({}));
+      if (brRes.ok && Array.isArray(brData.brand_requests)) {
         setBrandRequests(brData.brand_requests);
+      } else if (!brRes.ok) {
+        errors.push(brData.error || "Unable to load media requests.");
       }
 
-      // 3. Load Saved Listings from Supabase if available
+      // 3. Load Saved Listings from PostgreSQL
       try {
-        const savedRes = await fetch("/api/saved-listings");
-        const savedData = await savedRes.json();
-        if (savedData.saved_listings && savedData.saved_listings.length > 0) {
-          setSavedListings(savedData.saved_listings.map((s) => s.listing_data || s));
-        } else {
-          setSavedListings(bag || []);
+        const savedRes = await fetch("/api/saved-listings", { credentials: "include" });
+        const savedData = await savedRes.json().catch(() => ({}));
+        if (savedRes.ok && Array.isArray(savedData.saved_listings)) {
+          setSavedListings(
+            savedData.saved_listings.map((s) => ({
+              ...(s.listing_data && typeof s.listing_data === "object" ? s.listing_data : {}),
+              id: s.listing_id || s.listing_data?.id || s.id,
+              title: s.listing_data?.title || s.listing_id || "Saved Media Space",
+            }))
+          );
+        } else if (!savedRes.ok) {
+          errors.push(savedData.error || "Unable to load saved listings.");
         }
       } catch (_) {
-        setSavedListings(bag || []);
+        errors.push("Unable to connect to saved listings service.");
       }
 
-      // 4. Host portal data if host
+      // 4. Load Host-owned Listings when authenticated as a Media Owner (Host)
       if (user.role === "host") {
-        try {
-          const overviewData = await getHostDashboardData(user.account_id || user.id);
-          const listingsData = await getHostListings(user.account_id || user.id);
-          const leadsData = await getHostLeads(user.account_id || user.id);
-          const bookingsData = await getHostBookings(user.account_id || user.id);
-          const activityData = await getHostRecentActivity(user.account_id || user.id);
-
-          setHostDashboardOverview(overviewData);
-          setHostDashboardListings(listingsData);
-          setHostDashboardLeads(leadsData);
-          setHostDashboardBookings(bookingsData);
-          setHostDashboardRecentActivity(activityData);
-        } catch (err) {
-          console.warn("Host portal data fetch notice:", err);
+        const hostRes = await fetch("/api/listings?scope=host", { credentials: "include" });
+        const hostData = await hostRes.json().catch(() => ({}));
+        if (hostRes.ok && Array.isArray(hostData.listings)) {
+          setHostListings(hostData.listings);
+        } else if (!hostRes.ok) {
+          errors.push(hostData.error || "Unable to load host inventory.");
         }
+      }
+
+      if (errors.length > 0) {
+        setDataError(errors[0]);
       }
     } catch (err) {
       console.error("Dashboard data load error:", err);
+      setDataError("Unable to load account dashboard data. Please refresh.");
     } finally {
       setDataLoading(false);
     }
-  }, [user, bag]);
+  }, [user]);
 
-  // Sync profile form when user updates
+  // Sync profile form when user updates (without calling setState synchronously inside an effect)
+  const [syncedUserKey, setSyncedUserKey] = useState(null);
+  const currentUserKey = user ? `${user.id || ""}:${user.name || ""}:${user.company || ""}` : null;
+  if (user && currentUserKey !== syncedUserKey) {
+    setSyncedUserKey(currentUserKey);
+    setProfileForm({
+      name: user.name || "",
+      email: user.email || "",
+      phone: user.phone || "",
+      company: user.company || "",
+      niche: user.profile?.niche || "",
+      goals: user.profile?.goals || [],
+      primary_goal: user.profile?.primary_goal || "",
+      budget_band: user.profile?.budget_band || "",
+      geography: user.profile?.geography || "",
+      timeline: user.profile?.timeline || ""
+    });
+  }
+
   useEffect(() => {
     if (user) {
-      setProfileForm({
-        name: user.name || "",
-        email: user.email || "",
-        phone: user.phone || "",
-        company: user.company || "",
-        niche: user.profile?.niche || "",
-        goals: user.profile?.goals || [],
-        primary_goal: user.profile?.primary_goal || "",
-        budget_band: user.profile?.budget_band || "",
-        geography: user.profile?.geography || "",
-        timeline: user.profile?.timeline || ""
+      queueMicrotask(() => {
+        loadUserActivity();
       });
-      loadUserActivity();
     }
   }, [user, loadUserActivity]);
 
@@ -207,10 +231,11 @@ function DashboardContent() {
       const res = await fetch("/api/profile", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ action: "export-data" })
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         const blob = new Blob([JSON.stringify(data.data, null, 2)], { type: "application/json" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
@@ -218,6 +243,8 @@ function DashboardContent() {
         a.download = `otz-account-data-${user.id.substring(0, 8)}.json`;
         a.click();
         showToast("Account data exported successfully.");
+      } else {
+        showToast(data.error || "Failed to export data.", "error");
       }
     } catch (err) {
       showToast("Failed to export data.", "error");
@@ -234,15 +261,129 @@ function DashboardContent() {
       const res = await fetch("/api/profile", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ action: "delete-account" })
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         showToast("Account deletion requested. Logging out session.");
         logout();
+      } else {
+        showToast(data.error || "Failed to request account deletion.", "error");
       }
     } catch (err) {
       showToast("Failed to request account deletion.", "error");
+    }
+  };
+
+  // Remove saved listing from server DB + local bag consistently
+  const handleRemoveSaved = async (listingId) => {
+    removeFromBag(listingId);
+    setSavedListings((prev) => prev.filter((item) => String(item.id) !== String(listingId)));
+    try {
+      await fetch(`/api/saved-listings?listing_id=${encodeURIComponent(String(listingId))}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+    } catch (_) {}
+  };
+
+  // Host Listing Submission handler -> POST /api/listings/submit
+  const handleSubmitListing = async (e) => {
+    e.preventDefault();
+    setSubmitError("");
+
+    const splitCsv = (val) =>
+      String(val || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+    const geography = splitCsv(submitForm.geography);
+    const niche_tags = splitCsv(submitForm.niche_tags);
+    const language = splitCsv(submitForm.language);
+    const formats = splitCsv(submitForm.formats);
+
+    if (!submitForm.title.trim()) {
+      setSubmitError("Listing title is required.");
+      return;
+    }
+    if (!submitForm.parent_network.trim()) {
+      setSubmitError("Parent media network / publisher name is required.");
+      return;
+    }
+    if (geography.length === 0) {
+      setSubmitError("Specify at least one city or geography (comma-separated).");
+      return;
+    }
+    if (niche_tags.length === 0) {
+      setSubmitError("Specify at least one niche / audience tag.");
+      return;
+    }
+    if (formats.length === 0) {
+      setSubmitError("Specify at least one advertising format.");
+      return;
+    }
+    if (!submitForm.visibility_metric.trim() || !submitForm.reach_source.trim()) {
+      setSubmitError("Visibility metric and reach source are required.");
+      return;
+    }
+    const numericPrice = Number(submitForm.raw_price);
+    if (!Number.isFinite(numericPrice) || numericPrice < 0) {
+      setSubmitError("Enter a valid non-negative base price (INR).");
+      return;
+    }
+
+    setSubmitLoading(true);
+    try {
+      const res = await fetch("/api/listings/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          title: submitForm.title.trim(),
+          media_type: submitForm.media_type,
+          parent_network: submitForm.parent_network.trim(),
+          geography,
+          niche_tags,
+          language: language.length > 0 ? language : ["English"],
+          formats,
+          visibility_metric: submitForm.visibility_metric.trim(),
+          reach_source: submitForm.reach_source.trim(),
+          price_band: submitForm.price_band.trim(),
+          raw_price: numericPrice,
+          specs: submitForm.specs.trim(),
+          image_url: submitForm.image_url.trim() || null,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showToast("Media listing submitted for operations review!");
+        setSubmitForm({
+          title: "",
+          media_type: "OOH",
+          parent_network: "",
+          geography: "",
+          niche_tags: "",
+          language: "English, Hindi",
+          formats: "Static Display, Full Wrap",
+          visibility_metric: "",
+          reach_source: "OTZ Media Audit",
+          price_band: "₹50,000 - ₹2,00,000",
+          raw_price: "",
+          specs: "",
+          image_url: "",
+        });
+        await loadUserActivity();
+        setActiveTab("host-inventory");
+      } else {
+        setSubmitError(data.error || "Unable to submit listing. Please review all fields.");
+      }
+    } catch (err) {
+      setSubmitError("Server connection failed while submitting your listing.");
+    } finally {
+      setSubmitLoading(false);
     }
   };
 
@@ -254,10 +395,13 @@ function DashboardContent() {
   // Helper for Status Badge
   const getStatusBadge = (status) => {
     const s = (status || "").toLowerCase();
-    if (s === "confirmed" || s === "approved" || s === "completed" || s === "live") {
+    if (s === "confirmed" || s === "approved" || s === "completed" || s === "live" || s === "published") {
       return "bg-emerald-500/10 text-emerald-400 border border-emerald-500/30";
     }
-    if (s === "proposal shared" || s === "in review" || s === "quote shared" || s === "contacted") {
+    if (s === "rejected" || s === "archived") {
+      return "bg-red-500/10 text-red-400 border border-red-500/30";
+    }
+    if (s === "proposal shared" || s === "in review" || s === "quote shared" || s === "contacted" || s === "submitted") {
       return "bg-blue-500/10 text-blue-400 border border-blue-500/30";
     }
     return "bg-[var(--action-primary)]/10 text-[var(--action-primary)] border border-[var(--action-primary)]/30";
@@ -305,6 +449,16 @@ function DashboardContent() {
   }
 
   const isHost = user.role === "host";
+  const savedListingMap = new Map();
+  for (const item of savedListings) {
+    if (item?.id) savedListingMap.set(String(item.id), item);
+  }
+  for (const item of bag || []) {
+    if (item?.id && !savedListingMap.has(String(item.id))) {
+      savedListingMap.set(String(item.id), item);
+    }
+  }
+  const mergedSavedListings = [...savedListingMap.values()];
 
   return (
     <div className="theme-dark min-h-screen bg-[var(--surface-canvas)] text-[var(--text-primary)] pb-20 relative overflow-hidden font-sans">
@@ -373,8 +527,28 @@ function DashboardContent() {
                 activeTab === "saved" ? "bg-[var(--action-primary)] text-[#0B1E3B] shadow-md" : "text-[var(--text-secondary)] hover:text-white"
               }`}
             >
-              Saved ({savedListings.length || bag.length})
+              Saved ({mergedSavedListings.length})
             </button>
+            {isHost && (
+              <>
+                <button
+                  onClick={() => setActiveTab("host-inventory")}
+                  className={`px-3.5 py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                    activeTab === "host-inventory" ? "bg-[var(--action-primary)] text-[#0B1E3B] shadow-md" : "text-[var(--text-secondary)] hover:text-white"
+                  }`}
+                >
+                  My Inventory ({hostListings.length})
+                </button>
+                <button
+                  onClick={() => setActiveTab("submit")}
+                  className={`px-3.5 py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                    activeTab === "submit" ? "bg-[var(--action-primary)] text-[#0B1E3B] shadow-md" : "text-[var(--text-secondary)] hover:text-white"
+                  }`}
+                >
+                  + Submit Space
+                </button>
+              </>
+            )}
             <button
               onClick={() => setActiveTab("settings")}
               className={`px-3.5 py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
@@ -392,6 +566,23 @@ function DashboardContent() {
             </button>
           </div>
         </div>
+
+        {/* API Load Error Notice (fail-visible instead of silent swallow) */}
+        {dataError && (
+          <div className="p-4 bg-red-500/10 border border-red-500/30 rounded-xl flex items-center justify-between gap-3 text-xs text-red-300">
+            <div className="flex items-center gap-2 font-semibold">
+              <MdiIcon name="alert-circle-outline" className="text-base text-red-400 shrink-0" />
+              <span>{dataError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={loadUserActivity}
+              className="px-3 py-1 rounded bg-red-500/20 hover:bg-red-500/30 text-white font-bold cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
         {/* TAB 1: OVERVIEW */}
         {activeTab === "overview" && (
@@ -426,7 +617,7 @@ function DashboardContent() {
                   <MdiIcon name="bookmark-outline" className="text-base text-emerald-400" />
                 </div>
                 <div className="text-3xl font-black font-display text-white">
-                  {savedListings.length || bag.length}
+                  {mergedSavedListings.length}
                 </div>
                 <p className="text-[10px] text-[var(--text-secondary)]">Bookmarked media spaces</p>
               </div>
@@ -558,7 +749,7 @@ function DashboardContent() {
                             {enq.listing_title || "Marketplace Listing Enquiry"}
                           </p>
                           <p className="text-[10px] text-slate-400">
-                            {new Date(enq.created_at || Date.now()).toLocaleDateString()}
+                            {enq.created_at ? new Date(enq.created_at).toLocaleDateString() : "Recent"}
                           </p>
                         </div>
                       </div>
@@ -734,7 +925,7 @@ function DashboardContent() {
                       )}
                       <div>
                         <span className="text-[10px] text-slate-400 block font-semibold">SUBMITTED ON</span>
-                        <span className="text-slate-300">{new Date(enq.created_at || Date.now()).toLocaleDateString()}</span>
+                        <span className="text-slate-300">{enq.created_at ? new Date(enq.created_at).toLocaleDateString() : "Recent"}</span>
                       </div>
                     </div>
                   </div>
@@ -762,7 +953,7 @@ function DashboardContent() {
               )}
             </div>
 
-            {bag.length === 0 && savedListings.length === 0 ? (
+            {mergedSavedListings.length === 0 ? (
               <div className="bg-[#132A4F] border border-[var(--border-default)] rounded-2xl p-12 text-center space-y-3">
                 <div className="w-12 h-12 rounded-full bg-[#0B1E3B] text-[var(--action-primary)] flex items-center justify-center mx-auto text-2xl">
                   <MdiIcon name="bookmark-outline" />
@@ -783,7 +974,7 @@ function DashboardContent() {
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {(bag.length > 0 ? bag : savedListings).map((item) => (
+                {mergedSavedListings.map((item) => (
                   <div key={item.id} className="bg-[#132A4F] border border-[var(--border-default)] rounded-2xl p-5 flex flex-col justify-between space-y-4">
                     <div className="space-y-2">
                       <div className="flex items-center justify-between">
@@ -791,7 +982,7 @@ function DashboardContent() {
                           {item.subCategory || item.category || "Mass Media"}
                         </span>
                         <button
-                          onClick={() => removeFromBag(item.id)}
+                          onClick={() => handleRemoveSaved(item.id)}
                           className="text-slate-400 hover:text-red-400 p-1 cursor-pointer transition-colors"
                           title="Remove from saved"
                         >
@@ -822,6 +1013,294 @@ function DashboardContent() {
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {/* HOST TAB A: MY INVENTORY (Real DB Host Listings) */}
+        {isHost && activeTab === "host-inventory" && (
+          <div className="space-y-6 animate-fade-in">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-bold font-display text-white">My Media Inventory</h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Track your submitted ad spaces, operations moderation status, and live marketplace links.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab("submit")}
+                className="btn-primary text-xs font-bold px-4 w-fit"
+                style={{ color: "#0B1E3B" }}
+              >
+                + Submit New Space
+              </button>
+            </div>
+
+            {hostListings.length === 0 ? (
+              <div className="bg-[#132A4F] border border-[var(--border-default)] rounded-2xl p-12 text-center space-y-3">
+                <div className="w-12 h-12 rounded-full bg-[#0B1E3B] text-[var(--action-primary)] flex items-center justify-center mx-auto text-2xl">
+                  <MdiIcon name="billboard" />
+                </div>
+                <h3 className="text-sm font-bold text-white">No Inventory Submitted Yet</h3>
+                <p className="text-xs text-[var(--text-secondary)] max-w-sm mx-auto">
+                  Publish your billboards, cinema screens, print slots, or digital panels directly into OTZ.
+                </p>
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("submit")}
+                    className="btn-primary text-xs font-bold px-5"
+                    style={{ color: "#0B1E3B" }}
+                  >
+                    Submit Your First Space
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {hostListings.map((item) => (
+                  <div key={item.id} className="bg-[#132A4F] border border-[var(--border-default)] rounded-2xl p-5 space-y-3">
+                    <div className="flex items-start justify-between gap-3 border-b border-white/5 pb-3">
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                          {item.media_type} &bull; {item.parent_network}
+                        </span>
+                        <h4 className="text-base font-bold text-white">{item.title}</h4>
+                      </div>
+                      <span className={`px-2.5 py-1 rounded text-[10px] font-bold uppercase shrink-0 ${getStatusBadge(item.state)}`}>
+                        {item.state === "submitted" ? "Pending Review" : item.state}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div>
+                        <span className="text-[10px] text-slate-400 block font-semibold">GEOGRAPHY</span>
+                        <span className="text-white font-semibold">
+                          {Array.isArray(item.geography) ? item.geography.join(", ") : "National"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 block font-semibold">RATE / BAND</span>
+                        <span className="text-white font-semibold">
+                          {typeof item.raw_price === "number" && item.raw_price > 0
+                            ? `₹${item.raw_price.toLocaleString("en-IN")}`
+                            : item.price_band}
+                        </span>
+                      </div>
+                    </div>
+
+                    {item.state === "rejected" && item.rejection_reason && (
+                      <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/25 text-xs text-red-300">
+                        <span className="font-bold uppercase text-[10px] block text-red-400 mb-0.5">Moderation Note</span>
+                        {item.rejection_reason}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between pt-1 text-xs">
+                      <span className="text-[10px] text-slate-400 font-mono">ID: {item.id}</span>
+                      {item.state === "published" ? (
+                        <Link
+                          href={`/listings/${item.id}`}
+                          className="btn-primary text-xs font-bold px-3 py-1.5 h-8"
+                          style={{ color: "#0B1E3B" }}
+                        >
+                          View Live Listing
+                        </Link>
+                      ) : (
+                        <span className="text-[11px] text-slate-400 font-semibold">
+                          {item.state === "submitted" ? "Awaiting OTZ Ops review" : "Requires edits"}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* HOST TAB B: SUBMIT SPACE (/api/listings/submit) */}
+        {isHost && activeTab === "submit" && (
+          <div className="max-w-3xl bg-[#132A4F] border border-[var(--border-default)] rounded-2xl p-6 sm:p-8 space-y-6 animate-fade-in">
+            <div>
+              <h2 className="text-xl font-bold font-display text-white">Submit Media Inventory Space</h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                New spaces enter operations review before appearing live to brands across the OTZ marketplace.
+              </p>
+            </div>
+
+            {submitError && (
+              <div className="p-3.5 bg-red-500/10 border border-red-500/30 rounded-xl text-xs text-red-300 font-semibold flex items-center gap-2">
+                <MdiIcon name="alert-circle-outline" className="text-base text-red-400 shrink-0" />
+                <span>{submitError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSubmitListing} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Space Title *</label>
+                  <input
+                    type="text"
+                    required
+                    value={submitForm.title}
+                    onChange={(e) => setSubmitForm({ ...submitForm, title: e.target.value })}
+                    placeholder="e.g. BKC Junction Digital Billboard"
+                    className="input-field focus-ring text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Media Type *</label>
+                  <select
+                    value={submitForm.media_type}
+                    onChange={(e) => setSubmitForm({ ...submitForm, media_type: e.target.value })}
+                    className="input-field focus-ring text-xs"
+                  >
+                    <option value="OOH">OOH & Billboards</option>
+                    <option value="Digital">Digital & CTV</option>
+                    <option value="Print">Print Media</option>
+                    <option value="Cinema">Cinema Screens</option>
+                    <option value="Transit">Transit & Aviation</option>
+                    <option value="Radio">Radio & FM</option>
+                    <option value="Television">Television</option>
+                    <option value="Event or Venue">Event or Venue</option>
+                    <option value="Influencer-Creator">Influencer-Creator</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Parent Network / Publisher *</label>
+                  <input
+                    type="text"
+                    required
+                    value={submitForm.parent_network}
+                    onChange={(e) => setSubmitForm({ ...submitForm, parent_network: e.target.value })}
+                    placeholder="e.g. Times OOH Media"
+                    className="input-field focus-ring text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Cities / Geography (comma-separated) *</label>
+                  <input
+                    type="text"
+                    required
+                    value={submitForm.geography}
+                    onChange={(e) => setSubmitForm({ ...submitForm, geography: e.target.value })}
+                    placeholder="Mumbai, West"
+                    className="input-field focus-ring text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Niche / Audience Tags *</label>
+                  <input
+                    type="text"
+                    required
+                    value={submitForm.niche_tags}
+                    onChange={(e) => setSubmitForm({ ...submitForm, niche_tags: e.target.value })}
+                    placeholder="Corporate, Luxury, Commuters"
+                    className="input-field focus-ring text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Available Formats *</label>
+                  <input
+                    type="text"
+                    required
+                    value={submitForm.formats}
+                    onChange={(e) => setSubmitForm({ ...submitForm, formats: e.target.value })}
+                    placeholder="20x10ft LED, Roadblock"
+                    className="input-field focus-ring text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Visibility / Reach Metric *</label>
+                  <input
+                    type="text"
+                    required
+                    value={submitForm.visibility_metric}
+                    onChange={(e) => setSubmitForm({ ...submitForm, visibility_metric: e.target.value })}
+                    placeholder="350,000 Weekly Eyeballs"
+                    className="input-field focus-ring text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Audit / Reach Source *</label>
+                  <input
+                    type="text"
+                    required
+                    value={submitForm.reach_source}
+                    onChange={(e) => setSubmitForm({ ...submitForm, reach_source: e.target.value })}
+                    placeholder="Municipal Traffic Census"
+                    className="input-field focus-ring text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Base Rate (INR) *</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    required
+                    value={submitForm.raw_price}
+                    onChange={(e) => setSubmitForm({ ...submitForm, raw_price: e.target.value })}
+                    placeholder="85000"
+                    className="input-field focus-ring text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Price Band Label *</label>
+                  <input
+                    type="text"
+                    required
+                    value={submitForm.price_band}
+                    onChange={(e) => setSubmitForm({ ...submitForm, price_band: e.target.value })}
+                    placeholder="₹50,000 - ₹2,00,000"
+                    className="input-field focus-ring text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Languages</label>
+                  <input
+                    type="text"
+                    value={submitForm.language}
+                    onChange={(e) => setSubmitForm({ ...submitForm, language: e.target.value })}
+                    placeholder="English, Hindi"
+                    className="input-field focus-ring text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Technical Specs & Notes</label>
+                <textarea
+                  rows={3}
+                  value={submitForm.specs}
+                  onChange={(e) => setSubmitForm({ ...submitForm, specs: e.target.value })}
+                  placeholder="Dimensions, illumination hours, creative resolution..."
+                  className="input-field focus-ring text-xs"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={submitLoading}
+                className="btn-primary text-xs font-bold px-6 shadow-md"
+                style={{ color: "#0B1E3B" }}
+              >
+                {submitLoading ? "Submitting for Review..." : "Submit Inventory for Review"}
+              </button>
+            </form>
           </div>
         )}
 

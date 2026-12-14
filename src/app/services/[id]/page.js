@@ -21,6 +21,7 @@ export default function ServicePage() {
     fetch("/api/auth", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      credentials: "include",
       body: JSON.stringify({ action: "get-session" })
     })
       .then((res) => res.json())
@@ -83,6 +84,7 @@ export default function ServicePage() {
       const res = await fetch("/api/enquiry", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           type: "service",
           source: `service-${id}`,

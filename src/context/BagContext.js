@@ -1,29 +1,69 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import { useAuth } from "@/context/AuthContext";
 
 const BagContext = createContext();
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function BagProvider({ children }) {
+  const { user } = useAuth();
   const [bag, setBag] = useState([]);
   const [isMounted, setIsMounted] = useState(false);
   const [isBagOpen, setIsBagOpen] = useState(false);
   const [toast, setToast] = useState(null);
 
+  const isAuthenticatedUuidUser = Boolean(
+    user && typeof user.id === "string" && UUID_REGEX.test(user.id.trim())
+  );
+
+  const syncSavedItemToServer = useCallback(
+    async (cartItem) => {
+      if (!isAuthenticatedUuidUser || !cartItem?.id) return;
+      try {
+        await fetch("/api/saved-listings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({
+            listing_id: String(cartItem.id),
+            listing_data: cartItem,
+          }),
+        });
+      } catch (_) {}
+    },
+    [isAuthenticatedUuidUser]
+  );
+
+  const removeSavedItemFromServer = useCallback(
+    async (itemId) => {
+      if (!isAuthenticatedUuidUser || !itemId) return;
+      try {
+        await fetch(`/api/saved-listings?listing_id=${encodeURIComponent(String(itemId))}`, {
+          method: "DELETE",
+          credentials: "include",
+        });
+      } catch (_) {}
+    },
+    [isAuthenticatedUuidUser]
+  );
+
   // Safe client-side hydration from localStorage
   useEffect(() => {
-    setIsMounted(true);
-    try {
-      const savedBag = localStorage.getItem("otz_bag") || localStorage.getItem("otz_media_cart");
-      if (savedBag) {
-        const parsed = JSON.parse(savedBag);
-        if (Array.isArray(parsed)) {
-          setBag(parsed);
+    queueMicrotask(() => {
+      setIsMounted(true);
+      try {
+        const savedBag = localStorage.getItem("otz_bag") || localStorage.getItem("otz_media_cart");
+        if (savedBag) {
+          const parsed = JSON.parse(savedBag);
+          if (Array.isArray(parsed)) {
+            setBag(parsed);
+          }
         }
+      } catch (e) {
+        console.error("Failed to load saved cart items", e);
       }
-    } catch (e) {
-      console.error("Failed to load saved cart items", e);
-    }
+    });
   }, []);
 
   // Sync cart to localStorage whenever it changes (after mount)
@@ -85,6 +125,7 @@ export function BagProvider({ children }) {
         return prevBag;
       }
 
+      syncSavedItemToServer(cartItem);
       showToast(`Added ${publicationName} to cart`, "success");
       return [...prevBag, cartItem];
     });
@@ -137,7 +178,10 @@ export function BagProvider({ children }) {
         (item) => !(item.id === itemId && (!specs || item.specs === specs))
       );
       if (target) {
+        removeSavedItemFromServer(itemId);
         showToast(`Removed ${target.name || target.title || "item"} from cart`, "info");
+      } else {
+        removeSavedItemFromServer(itemId);
       }
       return filtered;
     });

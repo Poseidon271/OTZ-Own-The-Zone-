@@ -41,6 +41,8 @@ export default function AuthModal() {
   const [success, setSuccess] = useState(false);
   const [successMessage, setSuccessMessage] = useState("");
 
+  const isProductionEnv = process.env.NODE_ENV === "production";
+
   // Listen to open events
   useEffect(() => {
     const handleOpen = (e) => {
@@ -50,6 +52,9 @@ export default function AuthModal() {
         setMode("phone");
       } else {
         setMode("login");
+      }
+      if (e?.detail?.role) {
+        setRole(e.detail.role === "host" ? "host" : "brand");
       }
       setStep("request");
       setFullName("");
@@ -227,6 +232,7 @@ export default function AuthModal() {
       const res = await fetch("/api/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ action: "request-otp", phone })
       });
       const data = await res.json();
@@ -260,6 +266,7 @@ export default function AuthModal() {
       const res = await fetch("/api/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           action: "verify-otp",
           userId: userId,
@@ -271,9 +278,6 @@ export default function AuthModal() {
       if (res.ok && data.success) {
         setSuccess(true);
         setSuccessMessage("Phone verified successfully!");
-        if (data.token) {
-          localStorage.setItem("otz_token", data.token);
-        }
         localStorage.setItem("otz_user", JSON.stringify(data.user));
         window.dispatchEvent(new Event("auth-state-change"));
 
@@ -399,13 +403,16 @@ export default function AuthModal() {
                   {mode === "login" && "Sign In to Your Account"}
                   {mode === "signup" && "Create Your OTZ Account"}
                   {mode === "forgot" && "Recover Your Password"}
-                  {mode === "phone" && "SMS OTP Authentication"}
+                  {mode === "phone" && (isProductionEnv ? "Phone SMS OTP Unavailable" : "Development OTP Authentication")}
                 </h3>
                 <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                   {mode === "login" && "Enter your credentials to access your campaign dashboard."}
                   {mode === "signup" && "Join OTZ to plan campaigns, track media and request rate cards."}
                   {mode === "forgot" && "We will dispatch password reset instructions to your email."}
-                  {mode === "phone" && "Sign in instantly via one-time SMS verification code."}
+                  {mode === "phone" &&
+                    (isProductionEnv
+                      ? "SMS verification is disabled in production without an SMS provider."
+                      : "Sign in using local development OTP verification.")}
                 </p>
               </div>
 
@@ -523,10 +530,22 @@ export default function AuthModal() {
                   <div className="flex items-center justify-between pt-3 text-xs text-[var(--text-secondary)]">
                     <button
                       type="button"
-                      onClick={() => setMode("phone")}
-                      className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-semibold cursor-pointer"
+                      disabled={isProductionEnv}
+                      onClick={() => {
+                        if (!isProductionEnv) setMode("phone");
+                      }}
+                      title={
+                        isProductionEnv
+                          ? "Phone SMS OTP is unavailable in production without an SMS provider."
+                          : "Sign in using local development OTP"
+                      }
+                      className={
+                        isProductionEnv
+                          ? "text-slate-400 font-semibold cursor-not-allowed"
+                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-semibold cursor-pointer"
+                      }
                     >
-                      Use Phone SMS OTP
+                      {isProductionEnv ? "Phone SMS OTP (Unavailable)" : "Use Phone SMS OTP"}
                     </button>
                     <span>
                       New to OTZ?{" "}
@@ -711,6 +730,31 @@ export default function AuthModal() {
               {/* MODE 4: PHONE SMS OTP */}
               {mode === "phone" && (
                 <div>
+                  {isProductionEnv && (
+                    <div className="mb-4 p-3 bg-amber-50 border border-amber-200 text-amber-900 rounded-lg text-xs space-y-2">
+                      <p className="font-bold">Phone SMS OTP is unavailable in production</p>
+                      <p className="leading-relaxed">
+                        SMS verification is disabled because no SMS provider is configured. Please sign in using Email &amp; Password or Google instead.
+                      </p>
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setMode("login")}
+                          className="text-xs font-bold text-[#0B1E3B] bg-white border border-amber-300 px-2.5 py-1 rounded hover:bg-amber-100 cursor-pointer"
+                        >
+                          Use Email &amp; Password
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleGoogleAuth}
+                          className="text-xs font-bold text-[#0B1E3B] bg-white border border-amber-300 px-2.5 py-1 rounded hover:bg-amber-100 cursor-pointer"
+                        >
+                          Continue with Google
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {step === "request" ? (
                     <form onSubmit={handlePhoneRequest} className="space-y-4">
                       <div className="space-y-1">
@@ -718,21 +762,26 @@ export default function AuthModal() {
                         <input
                           type="tel"
                           required
+                          disabled={isProductionEnv}
                           value={phone}
                           onChange={(e) => setPhone(e.target.value.replace(/\D/g, ""))}
                           placeholder="9999999999"
-                          className="input-field focus-ring"
+                          className="input-field focus-ring disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                         />
                         {errors.phone && <p className="text-[10px] text-[var(--status-error)] font-bold">{errors.phone}</p>}
                       </div>
 
                       <button
                         type="submit"
-                        disabled={loading}
-                        className="btn-primary w-full shadow-lg focus-ring cursor-pointer font-bold"
+                        disabled={loading || isProductionEnv}
+                        className="btn-primary w-full shadow-lg focus-ring cursor-pointer font-bold disabled:opacity-50 disabled:cursor-not-allowed"
                         style={{ color: "#0B1E3B" }}
                       >
-                        {loading ? "Sending OTP..." : "Send Verification Code"}
+                        {isProductionEnv
+                          ? "Phone OTP Unavailable in Production"
+                          : loading
+                          ? "Sending OTP..."
+                          : "Send Verification Code"}
                       </button>
 
                       <div className="text-center pt-2">
@@ -741,21 +790,21 @@ export default function AuthModal() {
                           onClick={() => setMode("login")}
                           className="text-xs text-[var(--action-primary)] hover:underline font-bold cursor-pointer"
                         >
-                          Use Email & Password
+                          Use Email &amp; Password
                         </button>
                       </div>
                     </form>
                   ) : (
                     <form onSubmit={handlePhoneVerify} className="space-y-4">
                       <p className="text-xs text-slate-600 font-medium">
-                        Enter the 6-digit SMS verification code sent to +91 {phone}:
+                        Enter the 6-digit development verification code for +91 {phone}:
                       </p>
 
                       {debugOtp && (
                         <div className="p-3 bg-blue-50 border border-blue-200 text-blue-800 rounded-lg text-xs flex items-center gap-2">
                           <MdiIcon name="cellphone-message" className="text-lg text-blue-500 shrink-0" />
                           <div>
-                            <span className="font-bold">Code:</span>{" "}
+                            <span className="font-bold">Development Mode OTP (no real SMS sent):</span>{" "}
                             <span className="font-extrabold text-blue-700 bg-blue-100 px-2 py-0.5 rounded tracking-widest text-sm select-all">
                               {debugOtp}
                             </span>

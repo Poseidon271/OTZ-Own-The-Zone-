@@ -1,20 +1,35 @@
+import "server-only";
 import { createClient } from "@supabase/supabase-js";
+import {
+  assertServerSupabaseEnv,
+  getPublicSupabaseEnv,
+  getServerSupabaseEnv,
+} from "./envServer.js";
 
-const rawUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-const rawServiceKey =
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.SUPABASE_SECRET_KEY ||
-  process.env.SUPABASE_SERVICE_KEY ||
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-  "";
-
-const supabaseUrl = rawUrl.trim().replace(/\/+$/, "") || "https://placeholder-otz.supabase.co";
-const supabaseServiceKey = rawServiceKey.trim() || "placeholder-service-key";
-
-// Privileged server-side Supabase instance (never exposed client-side)
+/**
+ * Privileged server-side Supabase client (service-role only).
+ * Throws explicitly if SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is missing or equals anon key.
+ */
 export const getSupabaseServer = () => {
-  return createClient(supabaseUrl, supabaseServiceKey, {
+  const { url, serviceRoleKey } = assertServerSupabaseEnv();
+  return createClient(url, serviceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+};
+
+/**
+ * Unprivileged server-side Supabase client for user-context auth flows
+ * (signInWithPassword, signUp, exchangeCodeForSession) using public anon credentials.
+ */
+export const getSupabasePublicServer = () => {
+  const { url, anonKey, isConfigured } = getPublicSupabaseEnv();
+  if (!isConfigured) {
+    throw new Error("Missing or invalid NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY.");
+  }
+  return createClient(url, anonKey, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -23,22 +38,5 @@ export const getSupabaseServer = () => {
 };
 
 export const isServerSupabaseConfigured = () => {
-  const url = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
-  const key = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SECRET_KEY ||
-    process.env.SUPABASE_SERVICE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    ""
-  ).trim();
-
-  return (
-    !!url &&
-    url !== "https://placeholder-otz.supabase.co" &&
-    !!key &&
-    key !== "placeholder-service-key" &&
-    key !== "placeholder-anon-key"
-  );
+  return getServerSupabaseEnv().isConfigured;
 };
-

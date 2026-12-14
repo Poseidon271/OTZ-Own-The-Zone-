@@ -1,53 +1,70 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getSupabaseServer, isServerSupabaseConfigured } from "@/lib/supabaseServer";
-import { getSessionUser } from "@/lib/serverAuth";
+import { enforceCsrf, getSessionUser, isAdminOrOps } from "@/lib/serverAuth";
+import { enforceRateLimit } from "@/lib/rateLimit";
+import { isProduction, isValidUuid } from "@/lib/env";
 
-// GET: Authenticated Administrator access only (RLS & role enforcement)
+const ALLOWED_VENDOR_STATUSES = new Set([
+  "New",
+  "Contacted",
+  "In Review",
+  "Approved",
+  "Archived",
+]);
+
+// GET: Authenticated Administrator access only
 export async function GET(request) {
   try {
     const user = await getSessionUser(request);
-    if (!user || (user.role !== "admin" && user.role !== "ops")) {
+    if (!user) {
+      return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+    }
+    if (!isAdminOrOps(user)) {
       return NextResponse.json(
         { error: "Access Denied. Administrator authorization required." },
         { status: 403 }
       );
     }
 
-    // 1. If Supabase Server is configured, retrieve from Supabase
     if (isServerSupabaseConfigured()) {
-      try {
-        const supabase = getSupabaseServer();
-        const { data: sbSubmissions, error: sbError } = await supabase
-          .from("vendor_submissions")
-          .select("*")
-          .order("created_at", { ascending: false });
+      const supabase = getSupabaseServer();
+      const { data: sbSubmissions, error: sbError } = await supabase
+        .from("vendor_submissions")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(500);
 
-        if (!sbError && Array.isArray(sbSubmissions)) {
-          return NextResponse.json({
-            success: true,
-            submissions: sbSubmissions
-          });
-        }
-        if (sbError) {
-          console.warn("Supabase Server read notice:", sbError.message || sbError);
-        }
-      } catch (sbErr) {
-        console.warn("Supabase Server read fallback:", sbErr);
+      if (sbError) {
+        console.error("Supabase GET vendor_submissions error:", sbError.message || sbError);
+        return NextResponse.json(
+          { error: "Failed to load vendor submissions." },
+          { status: 500 }
+        );
       }
+
+      return NextResponse.json({
+        success: true,
+        submissions: sbSubmissions || [],
+      });
     }
 
-    // 2. Retrieve vendor submissions from database
-    const submissions = db.get("vendor_submissions") || [];
+    if (isProduction()) {
+      return NextResponse.json(
+        { error: "Database service is not configured." },
+        { status: 503 }
+      );
+    }
 
-    // Sort by created_at DESC (newest first)
+    // Development-only FileDb fallback
+    const submissions = db.get("vendor_submissions") || [];
     const sorted = [...submissions].sort(
       (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
     );
 
     return NextResponse.json({
       success: true,
-      submissions: sorted
+      submissions: sorted,
     });
   } catch (error) {
     console.error("GET Vendor Submissions Error:", error);
@@ -58,6 +75,17 @@ export async function GET(request) {
 // POST: Public submission of "Join the OTZ Media Network" vendor form
 export async function POST(request) {
   try {
+    const csrfError = enforceCsrf(request);
+    if (csrfError) return csrfError;
+
+    const rateLimitError = enforceRateLimit(request, {
+      keyPrefix: "vendor_submissions:post",
+      limit: 30,
+      windowMs: 60 * 1000,
+    });
+    if (rateLimitError) return rateLimitError;
+
+    const sessionUser = await getSessionUser(request);
     const body = await request.json();
     const { name, company, business_name, phone, email, media_type, mediaType } = body;
 
@@ -67,7 +95,6 @@ export async function POST(request) {
     const finalEmail = (email || "").trim().toLowerCase();
     const finalMediaType = (media_type || mediaType || "OOH").trim();
 
-    // Validation
     if (!finalName) {
       return NextResponse.json({ error: "Full Name is required" }, { status: 400 });
     }
@@ -81,79 +108,97 @@ export async function POST(request) {
       return NextResponse.json({ error: "A valid work email is required" }, { status: 400 });
     }
 
-    let createdId = null;
-    const sessionUser = await getSessionUser(request);
-    const userId = sessionUser?.id || null;
+    const userId = sessionUser && isValidUuid(sessionUser.id) ? sessionUser.id : null;
 
-    // 1. Insert into Supabase if configured
     if (isServerSupabaseConfigured()) {
-      try {
-        const supabase = getSupabaseServer();
-        const { data: sbData, error: sbError } = await supabase
-          .from("vendor_submissions")
-          .insert([
-            {
-              user_id: userId,
-              name: finalName,
-              business_name: finalCompany,
-              phone: finalPhone,
-              email: finalEmail,
-              media_type: finalMediaType,
-              status: "New"
-            }
-          ])
-          .select();
+      const supabase = getSupabaseServer();
+      const { data: sbData, error: sbError } = await supabase
+        .from("vendor_submissions")
+        .insert([
+          {
+            user_id: userId,
+            name: finalName,
+            business_name: finalCompany,
+            phone: finalPhone,
+            email: finalEmail,
+            media_type: finalMediaType,
+            status: "New",
+          },
+        ])
+        .select();
 
-        if (sbError) {
-          console.error("Supabase vendor insert error:", sbError.message || sbError);
-        } else if (sbData && sbData.length > 0) {
-          createdId = sbData[0].id;
-        }
-      } catch (sbErr) {
-        console.error("Supabase Server write exception:", sbErr.message || sbErr);
+      if (sbError || !sbData || sbData.length === 0) {
+        console.error("Supabase vendor_submissions insert error:", sbError?.message || sbError);
+        return NextResponse.json(
+          { error: "Unable to submit your request right now. Please try again." },
+          { status: 500 }
+        );
       }
+
+      return NextResponse.json({
+        success: true,
+        id: sbData[0].id,
+        message: "Thanks! Your request has been received. Our team will get in touch with you soon.",
+      });
     }
 
-    // 2. Safe local fallback persistence (tolerant to serverless read-only filesystems)
-    try {
-      const submission = db.insert("vendor_submissions", {
-        ...(createdId ? { id: createdId } : {}),
-        user_id: userId,
-        name: finalName,
-        business_name: finalCompany,
-        phone: finalPhone,
-        email: finalEmail,
-        media_type: finalMediaType,
-        status: "New"
-      });
+    if (isProduction()) {
+      return NextResponse.json(
+        { error: "Database service is not configured." },
+        { status: 503 }
+      );
+    }
 
-      // Write audit log
+    // Development-only FileDb fallback
+    const submission = db.insert("vendor_submissions", {
+      user_id: userId,
+      name: finalName,
+      business_name: finalCompany,
+      phone: finalPhone,
+      email: finalEmail,
+      media_type: finalMediaType,
+      status: "New",
+    });
+
+    try {
       db.insert("audit_logs", {
         actor_id: userId || "public_vendor",
         action: "vendor_network_submission",
         entity: "vendor_submissions",
-        after: { id: submission?.id || createdId || "sub", business_name: finalCompany, media_type: finalMediaType },
-        timestamp: new Date().toISOString()
+        after: {
+          id: submission?.id || "sub",
+          business_name: finalCompany,
+          media_type: finalMediaType,
+        },
+        timestamp: new Date().toISOString(),
       });
-    } catch (localDbErr) {
-      console.warn("Local storage write notice (serverless):", localDbErr.message);
-    }
+    } catch (_) {}
 
     return NextResponse.json({
       success: true,
-      message: "Thanks! Your request has been received. Our team will get in touch with you soon."
+      id: submission?.id,
+      message: "Thanks! Your request has been received. Our team will get in touch with you soon.",
     });
   } catch (error) {
     console.error("POST Vendor Submission Error:", error.message || error);
-    return NextResponse.json({ error: "Unable to submit your request right now. Please try again." }, { status: 500 });
+    return NextResponse.json(
+      { error: "Unable to submit your request right now. Please try again." },
+      { status: 500 }
+    );
   }
 }
 
-// PUT / PATCH: Admin update of submission status
+// PUT: Admin update of submission status
 export async function PUT(request) {
   try {
+    const csrfError = enforceCsrf(request);
+    if (csrfError) return csrfError;
+
     const user = await getSessionUser(request);
-    if (!user || (user.role !== "admin" && user.role !== "ops")) {
+    if (!user) {
+      return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+    }
+    if (!isAdminOrOps(user)) {
       return NextResponse.json(
         { error: "Access Denied. Administrator authorization required." },
         { status: 403 }
@@ -168,51 +213,73 @@ export async function PUT(request) {
     }
 
     const updates = {};
-    if (status) updates.status = status;
+    if (status !== undefined) {
+      if (!ALLOWED_VENDOR_STATUSES.has(status)) {
+        return NextResponse.json({ error: "Invalid vendor submission status." }, { status: 400 });
+      }
+      updates.status = status;
+    }
     if (notes !== undefined) updates.notes = notes;
 
-    let updatedRecord = null;
+    if (Object.keys(updates).length === 0) {
+      return NextResponse.json({ error: "No valid fields to update." }, { status: 400 });
+    }
 
-    // Update Supabase if configured
     if (isServerSupabaseConfigured()) {
-      try {
-        const supabase = getSupabaseServer();
-        const { data: sbUpdated, error: sbErr } = await supabase
-          .from("vendor_submissions")
-          .update(updates)
-          .eq("id", id)
-          .select();
-        if (!sbErr && sbUpdated && sbUpdated.length > 0) {
-          updatedRecord = sbUpdated[0];
-        }
-      } catch (sbErr) {
-        console.warn("Supabase update fallback:", sbErr);
+      if (!isValidUuid(id)) {
+        return NextResponse.json({ error: "Invalid submission ID format." }, { status: 400 });
       }
+
+      const supabase = getSupabaseServer();
+      const { data: sbUpdated, error: sbErr } = await supabase
+        .from("vendor_submissions")
+        .update(updates)
+        .eq("id", id)
+        .select();
+
+      if (sbErr) {
+        console.error("Supabase vendor_submissions update error:", sbErr.message || sbErr);
+        return NextResponse.json({ error: "Failed to update submission." }, { status: 500 });
+      }
+
+      if (!sbUpdated || sbUpdated.length === 0) {
+        return NextResponse.json({ error: "Submission not found" }, { status: 404 });
+      }
+
+      return NextResponse.json({
+        success: true,
+        submission: sbUpdated[0],
+      });
+    }
+
+    if (isProduction()) {
+      return NextResponse.json(
+        { error: "Database service is not configured." },
+        { status: 503 }
+      );
     }
 
     const existing = db.find("vendor_submissions", "id", id);
-    if (existing) {
-      const localUpdated = db.update("vendor_submissions", "id", id, updates);
-      if (!updatedRecord) updatedRecord = localUpdated;
-    }
-
-    if (!updatedRecord && !existing && !isServerSupabaseConfigured()) {
+    if (!existing) {
       return NextResponse.json({ error: "Submission not found" }, { status: 404 });
     }
 
-    // Write audit log
-    db.insert("audit_logs", {
-      actor_id: user.id,
-      action: "update_vendor_submission",
-      entity: "vendor_submissions",
-      before: { id, status: existing?.status },
-      after: { id, status: updates.status || existing?.status },
-      timestamp: new Date().toISOString()
-    });
+    const localUpdated = db.update("vendor_submissions", "id", id, updates);
+
+    try {
+      db.insert("audit_logs", {
+        actor_id: user.id,
+        action: "update_vendor_submission",
+        entity: "vendor_submissions",
+        before: { id, status: existing.status },
+        after: { id, status: updates.status || existing.status },
+        timestamp: new Date().toISOString(),
+      });
+    } catch (_) {}
 
     return NextResponse.json({
       success: true,
-      submission: updatedRecord || { id, ...updates }
+      submission: localUpdated,
     });
   } catch (error) {
     console.error("PUT Vendor Submission Error:", error);
@@ -223,8 +290,14 @@ export async function PUT(request) {
 // DELETE: Admin deletion of submission
 export async function DELETE(request) {
   try {
+    const csrfError = enforceCsrf(request);
+    if (csrfError) return csrfError;
+
     const user = await getSessionUser(request);
-    if (!user || (user.role !== "admin" && user.role !== "ops")) {
+    if (!user) {
+      return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+    }
+    if (!isAdminOrOps(user)) {
       return NextResponse.json(
         { error: "Access Denied. Administrator authorization required." },
         { status: 403 }
@@ -238,25 +311,51 @@ export async function DELETE(request) {
       return NextResponse.json({ error: "Submission ID is required" }, { status: 400 });
     }
 
-    // Delete in Supabase if configured
     if (isServerSupabaseConfigured()) {
-      try {
-        const supabase = getSupabaseServer();
-        await supabase.from("vendor_submissions").delete().eq("id", id);
-      } catch (sbErr) {
-        console.warn("Supabase delete fallback:", sbErr);
+      if (!isValidUuid(id)) {
+        return NextResponse.json({ error: "Invalid submission ID format." }, { status: 400 });
       }
+
+      const supabase = getSupabaseServer();
+      const { data: deleted, error: sbErr } = await supabase
+        .from("vendor_submissions")
+        .delete()
+        .eq("id", id)
+        .select("id");
+
+      if (sbErr) {
+        console.error("Supabase vendor_submissions delete error:", sbErr.message || sbErr);
+        return NextResponse.json({ error: "Failed to delete submission." }, { status: 500 });
+      }
+
+      if (!deleted || deleted.length === 0) {
+        return NextResponse.json({ error: "Submission not found" }, { status: 404 });
+      }
+
+      return NextResponse.json({ success: true, message: "Submission removed." });
     }
 
-    db.delete("vendor_submissions", "id", id);
+    if (isProduction()) {
+      return NextResponse.json(
+        { error: "Database service is not configured." },
+        { status: 503 }
+      );
+    }
 
-    db.insert("audit_logs", {
-      actor_id: user.id,
-      action: "delete_vendor_submission",
-      entity: "vendor_submissions",
-      before: { id },
-      timestamp: new Date().toISOString()
-    });
+    const removed = db.delete("vendor_submissions", "id", id);
+    if (!removed) {
+      return NextResponse.json({ error: "Submission not found" }, { status: 404 });
+    }
+
+    try {
+      db.insert("audit_logs", {
+        actor_id: user.id,
+        action: "delete_vendor_submission",
+        entity: "vendor_submissions",
+        before: { id },
+        timestamp: new Date().toISOString(),
+      });
+    } catch (_) {}
 
     return NextResponse.json({ success: true, message: "Submission removed." });
   } catch (error) {

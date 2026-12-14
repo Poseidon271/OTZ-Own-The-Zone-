@@ -41,6 +41,10 @@ export default function LeadPopup() {
   const [errors, setErrors] = useState({});
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [leadSavedOnly, setLeadSavedOnly] = useState(false);
+  const [savedMessage, setSavedMessage] = useState("");
+
+  const isProductionEnv = process.env.NODE_ENV === "production";
 
   const handleClose = () => {
     sessionStorage.setItem("otz_onboarding_session", "dismissed");
@@ -57,8 +61,13 @@ export default function LeadPopup() {
     setMediaType("");
     setFormData({ name: "", email: "", phone: "", company: "", consent: false });
     setOtpCode("");
+    setOtpSent(false);
     setDebugOtp("");
+    setUserId("");
     setErrors({});
+    setSuccess(false);
+    setLeadSavedOnly(false);
+    setSavedMessage("");
   };
 
   // Esc key closes modal
@@ -158,6 +167,7 @@ export default function LeadPopup() {
       const res = await fetch("/api/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           action: "register",
           name: formData.name,
@@ -173,19 +183,30 @@ export default function LeadPopup() {
             budget_band: budgetBand,
             geography,
             timeline
-          } : null
+          } : {
+            mediaType: mediaType || "OOH"
+          }
         })
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
-        setUserId(data.userId);
-        setDebugOtp(data.debugOtp); // SMS bypass
-        setOtpSent(true);
-        // Move to OTP step
-        setStep(role === "brand" ? 5 : 13);
+        if (data.leadSaved || data.otpUnavailable) {
+          setLeadSavedOnly(true);
+          setSavedMessage(
+            data.message ||
+              "Your inquiry details have been saved! Phone SMS verification is unavailable in production."
+          );
+          setSuccess(true);
+        } else {
+          setUserId(data.userId);
+          setDebugOtp(data.debugOtp);
+          setOtpSent(true);
+          // Move to OTP step in local development mode
+          setStep(role === "brand" ? 5 : 13);
+        }
       } else {
-        setErrors({ form: data.error || "Registration failed." });
+        setErrors({ form: data.error || "Unable to save your onboarding details. Please try again." });
       }
     } catch (err) {
       setErrors({ form: "Server connection error." });
@@ -209,6 +230,7 @@ export default function LeadPopup() {
       const res = await fetch("/api/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           action: "verify-otp",
           userId: userId,
@@ -328,14 +350,45 @@ export default function LeadPopup() {
 
         {/* Success Sweep state */}
         {success ? (
-          <div className="flex flex-col items-center justify-center py-10 text-center space-y-4 animate-fade-in">
+          <div className="flex flex-col items-center justify-center py-8 text-center space-y-4 animate-fade-in">
             <div className="w-16 h-16 bg-emerald-50 text-[var(--status-success-text)] rounded-full flex items-center justify-center text-3xl border border-emerald-200 animate-sweep-green">
               <MdiIcon name="check-bold" />
             </div>
-            <h3 className="text-h2 text-[var(--text-primary)]">Onboarding Completed</h3>
-            <p className="text-small text-[var(--text-secondary)] leading-relaxed">
-              Your verified account has been configured. Routing you to your goal-matched panel...
+            <h3 className="text-h2 text-[#101828]">
+              {leadSavedOnly ? "Inquiry Details Saved" : "Onboarding Completed"}
+            </h3>
+            <p className="text-small text-[#55606E] leading-relaxed max-w-sm">
+              {leadSavedOnly
+                ? savedMessage
+                : "Your verified account has been configured. Routing you to your goal-matched panel..."}
             </p>
+            {leadSavedOnly && (
+              <div className="w-full pt-2 space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const selectedRole = role === "host" ? "host" : "brand";
+                    handleClose();
+                    window.dispatchEvent(
+                      new CustomEvent("open-auth-modal", {
+                        detail: { mode: "signup", role: selectedRole },
+                      })
+                    );
+                  }}
+                  className="btn-primary w-full shadow-md focus-ring cursor-pointer"
+                  style={{ color: "#0B1E3B" }}
+                >
+                  Create Account with Email &amp; Password or Google
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClose}
+                  className="w-full py-2.5 text-xs font-bold text-[#55606E] hover:text-[#101828] rounded-lg border border-[#E4E7EC] hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-6 pt-2">
@@ -606,8 +659,16 @@ export default function LeadPopup() {
             {(step === 4 || step === 12) && (
               <div className="space-y-4 text-left">
                 <div>
-                  <h3 className="text-xl font-bold text-[#101828] font-display">Register {role === "brand" ? "Brand" : "Host"} Workspace</h3>
-                  <p className="text-xs font-semibold text-[#55606E] mt-0.5">Specify credentials to initialize passwordless verification.</p>
+                  <h3 className="text-xl font-bold text-[#101828] font-display">
+                    {isProductionEnv
+                      ? `Share Your ${role === "brand" ? "Brand" : "Host"} Details`
+                      : `Register ${role === "brand" ? "Brand" : "Host"} Workspace`}
+                  </h3>
+                  <p className="text-xs font-semibold text-[#55606E] mt-0.5">
+                    {isProductionEnv
+                      ? "Submit your details to connect with the OTZ team. You can create an account afterward using Email & Password or Google."
+                      : "Specify credentials to initialize local development OTP verification."}
+                  </p>
                 </div>
 
                 <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
@@ -650,7 +711,9 @@ export default function LeadPopup() {
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-[#101828] uppercase mb-1">Phone Number (OTP Verification)</label>
+                    <label className="block text-xs font-bold text-[#101828] uppercase mb-1">
+                      {isProductionEnv ? "Phone Number" : "Phone Number (Dev OTP)"}
+                    </label>
                     <input
                       type="tel"
                       value={formData.phone}
@@ -680,6 +743,12 @@ export default function LeadPopup() {
                     {errors.consent && <p className="text-[10px] text-[var(--status-error)] font-bold mt-1">{errors.consent}</p>}
                   </div>
 
+                  {isProductionEnv && (
+                    <div className="p-2.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-lg text-[11px] leading-relaxed">
+                      <span className="font-bold">Note:</span> Phone SMS OTP is currently unavailable in production. Submitting saves your inquiry directly; use Email &amp; Password or Google afterward to create a dashboard login.
+                    </div>
+                  )}
+
                   {errors.form && (
                     <p className="text-xs text-[var(--status-error)] font-bold flex items-center gap-1 bg-red-50 p-2.5 rounded-lg">
                       <MdiIcon name="alert-circle-outline" /> {errors.form}
@@ -693,11 +762,11 @@ export default function LeadPopup() {
                     style={{ color: "#0B1E3B" }}
                   >
                     {loading ? (
-                      <span>Generating OTP...</span>
+                      <span>{isProductionEnv ? "Saving Details..." : "Generating OTP..."}</span>
                     ) : (
                       <>
-                        <MdiIcon name="lock-open-outline" />
-                        <span>Request OTP Verification</span>
+                        <MdiIcon name={isProductionEnv ? "send-outline" : "lock-open-outline"} />
+                        <span>{isProductionEnv ? "Submit Inquiry Details" : "Request OTP Verification"}</span>
                       </>
                     )}
                   </button>
@@ -709,18 +778,18 @@ export default function LeadPopup() {
             {(step === 5 || step === 13) && (
               <div className="space-y-4">
                 <div>
-                  <h3 className="text-h3 text-[var(--text-primary)]">Verify Phone OTP</h3>
+                  <h3 className="text-h3 text-[var(--text-primary)]">Verify Development OTP</h3>
                   <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                    We&apos;ve sent a 6-digit confirmation code to your phone number (+91 {formData.phone}).
+                    Enter the 6-digit local development confirmation code for +91 {formData.phone}:
                   </p>
                 </div>
 
-                {/* SMS Bypass Notification Banner (Section 13 SMS lead time mitigation) */}
+                {/* Development-only OTP Preview (no real SMS dispatched) */}
                 {debugOtp && (
                   <div className="p-3 bg-blue-50 border border-blue-200 text-blue-800 rounded-lg flex items-center gap-2 text-xs">
                     <MdiIcon name="cellphone-message" className="text-lg text-blue-500 shrink-0" />
                     <div>
-                      <span className="font-bold">Simulated SMS Delivery:</span> Your verification code is{" "}
+                      <span className="font-bold">Development Mode Preview (no real SMS sent):</span>{" "}
                       <span className="font-extrabold text-blue-700 bg-blue-100 px-2 py-0.5 rounded tracking-widest text-sm select-all">{debugOtp}</span>
                     </div>
                   </div>
@@ -756,7 +825,7 @@ export default function LeadPopup() {
                       onClick={handleRegisterSubmit}
                       className="text-[var(--action-primary)] hover:underline"
                     >
-                      Resend SMS Code
+                      Regenerate Dev Code
                     </button>
                   </div>
                 </form>

@@ -1,15 +1,12 @@
 import { createClient } from "@supabase/supabase-js";
+import { getPublicSupabaseEnv, PLACEHOLDER_SUPABASE_URL } from "./envPublic.js";
 
-const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-const rawAnonKey =
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-  "";
+const { url, anonKey, isConfigured } = getPublicSupabaseEnv();
 
-const supabaseUrl = rawUrl.trim().replace(/\/+$/, "") || "https://placeholder-otz.supabase.co";
-const supabaseAnonKey = rawAnonKey.trim() || "placeholder-anon-key";
+const supabaseUrl = isConfigured ? url : PLACEHOLDER_SUPABASE_URL;
+const supabaseAnonKey = isConfigured ? anonKey : "placeholder-anon-key";
 
-// Client-side Supabase instance (uses only public/anon key)
+// Client-side Supabase instance (uses ONLY public/anon key)
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
     persistSession: true,
@@ -25,20 +22,7 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
 });
 
 export const isSupabaseConfigured = () => {
-  const url = (process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
-  const key = (
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    ""
-  ).trim();
-
-  return (
-    !!url &&
-    url !== "https://placeholder-otz.supabase.co" &&
-    !!key &&
-    key !== "placeholder-anon-key"
-  );
+  return getPublicSupabaseEnv().isConfigured;
 };
 
 export default supabase;
-

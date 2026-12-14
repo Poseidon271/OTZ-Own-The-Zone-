@@ -127,6 +127,7 @@ export default function CartPage() {
       const res = await fetch("/api/enquiry", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           type: "marketplace_cart",
           source: "marketplace_cart",

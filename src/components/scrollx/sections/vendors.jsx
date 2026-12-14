@@ -1,16 +1,15 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { FadeIn } from "../fade-in";
 import { ShinyButton } from "../shiny-button";
 import { VercelCard } from "../vercel-card";
 import { cn } from "@/lib/utils";
 import MdiIcon from "@/components/MdiIcon";
-import { supabase, isSupabaseConfigured } from "@/lib/supabaseClient";
 import { useAuth } from "@/context/AuthContext";
 
 export default function Vendors({ className }) {
-  const { user, token } = useAuth();
+  const { user } = useAuth();
   const [formData, setFormData] = useState({
     name: "",
     company: "",
@@ -21,17 +20,18 @@ export default function Vendors({ className }) {
   const [status, setStatus] = useState("idle"); // "idle" | "submitting" | "success" | "error"
   const [errorMessage, setErrorMessage] = useState("");
 
-  useEffect(() => {
-    if (user) {
-      setFormData((prev) => ({
-        ...prev,
-        name: prev.name || user.name || "",
-        email: prev.email || user.email || "",
-        phone: prev.phone || user.phone || "",
-        company: prev.company || user.company || user.brand_name || "",
-      }));
-    }
-  }, [user]);
+  const [syncedUserKey, setSyncedUserKey] = useState(null);
+  const currentUserKey = user?.id || user?.email || null;
+  if (user && currentUserKey !== syncedUserKey) {
+    setSyncedUserKey(currentUserKey);
+    setFormData((prev) => ({
+      ...prev,
+      name: prev.name || user.name || "",
+      email: prev.email || user.email || "",
+      phone: prev.phone || user.phone || "",
+      company: prev.company || user.company || user.brand_name || "",
+    }));
+  }
 
   const handleChange = (e) => {
     setFormData({
@@ -54,72 +54,29 @@ export default function Vendors({ className }) {
       media_type: formData.mediaType || "OOH",
     };
 
-    let savedToCloud = false;
-
-    // 1. Direct Supabase Cloud Insertion (Public Anon RLS Policy)
-    if (isSupabaseConfigured()) {
-      try {
-        const { data: sbData, error: sbError } = await supabase
-          .from("vendor_submissions")
-          .insert([
-            {
-              user_id: user?.id || null,
-              name: payload.name,
-              business_name: payload.company,
-              phone: payload.phone,
-              email: payload.email,
-              media_type: payload.media_type,
-              status: "New",
-            },
-          ])
-          .select();
-
-        if (!sbError && sbData && sbData.length > 0) {
-          savedToCloud = true;
-        } else if (sbError) {
-          console.warn("Direct Supabase insert notice:", sbError.message || sbError);
-        }
-      } catch (sbEx) {
-        console.warn("Direct Supabase client exception:", sbEx);
-      }
-    }
-
-    // 2. Server API Route Insertion (Serverless Supabase Client)
     try {
-      const headers = { "Content-Type": "application/json" };
-      if (token) headers["Authorization"] = `Bearer ${token}`;
       const res = await fetch("/api/vendor-submissions", {
         method: "POST",
-        headers,
-        body: JSON.stringify({ ...payload, user_id: user?.id || null }),
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
-        savedToCloud = true;
-      } else if (!savedToCloud) {
+        setStatus("success");
+        setFormData({
+          name: "",
+          company: "",
+          phone: "",
+          email: "",
+          mediaType: "OOH",
+        });
+      } else {
         setStatus("error");
         setErrorMessage(data.error || "Unable to submit your request right now. Please try again.");
-        return;
       }
     } catch (err) {
-      if (!savedToCloud) {
-        setStatus("error");
-        setErrorMessage("Unable to submit your request right now. Please try again.");
-        return;
-      }
-    }
-
-    if (savedToCloud) {
-      setStatus("success");
-      setFormData({
-        name: "",
-        company: "",
-        phone: "",
-        email: "",
-        mediaType: "OOH",
-      });
-    } else {
       setStatus("error");
       setErrorMessage("Unable to submit your request right now. Please try again.");
     }
