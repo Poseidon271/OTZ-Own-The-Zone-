@@ -62,16 +62,25 @@ function normalizeCartItem(item, targetDuration) {
   const parsedDuration = parseInt(targetDuration || item.duration || 1, 10);
   const safeDuration = Number.isInteger(parsedDuration) && parsedDuration > 0 ? parsedDuration : 1;
 
+  const safePrice =
+    typeof item.price === "number"
+      ? item.price
+      : typeof item.minimumSpend === "number"
+      ? item.minimumSpend
+      : 0;
+  const rawRateStatus =
+    typeof item.rateCardStatus === "string" ? item.rateCardStatus.trim().toLowerCase() : "";
+  const rateCardStatus = rawRateStatus || (safePrice > 0 ? "available" : "on_request");
+  const rateConfirmed =
+    typeof item.rateConfirmed === "boolean"
+      ? item.rateConfirmed
+      : rateCardStatus === "available" && safePrice > 0;
+
   return {
     id: String(item.id),
     title: item.title || `${publicationName} Advertising`,
     name: publicationName,
-    price:
-      typeof item.price === "number"
-        ? item.price
-        : typeof item.minimumSpend === "number"
-        ? item.minimumSpend
-        : 0,
+    price: safePrice,
     dailyRate: item.dailyRate || item.minimumSpend || item.price || 0,
     duration: safeDuration,
     reach:
@@ -98,6 +107,8 @@ function normalizeCartItem(item, targetDuration) {
         : "",
     frequency: item.frequency || "Regular Edition",
     languages: Array.isArray(item.languages) ? item.languages : [],
+    rateCardStatus,
+    rateConfirmed,
   };
 }
 

@@ -180,6 +180,19 @@ export default function BagDrawer() {
                             {item.category}
                             {item.specs ? ` • ${item.specs}` : ""}
                           </p>
+                          {item.rateCardStatus === "pending_review" ? (
+                            <p className="text-[10px] text-amber-300 font-medium mt-0.5">
+                              Pending Review — Rate &amp; availability unconfirmed
+                            </p>
+                          ) : item.rateCardStatus === "expired" ? (
+                            <p className="text-[10px] text-rose-300 font-medium mt-0.5">
+                              Expired Rate Card — Live spot quote required
+                            </p>
+                          ) : !(item.price > 0) || item.rateConfirmed === false ? (
+                            <p className="text-[10px] text-amber-300/90 font-medium mt-0.5">
+                              Rate to be confirmed
+                            </p>
+                          ) : null}
                         </div>
 
                         {/* Controls and pricing */}
@@ -205,7 +218,9 @@ export default function BagDrawer() {
                           {/* Calculations */}
                           <div className="text-right">
                             <span className="text-xs font-semibold text-[#B8C7D9]">
-                              ₹{(item.price * (item.duration || 1)).toLocaleString()}
+                              {item.price > 0 && item.rateConfirmed !== false
+                                ? `₹${(item.price * (item.duration || 1)).toLocaleString()}`
+                                : "Rate to be confirmed"}
                             </span>
                           </div>
                         </div>

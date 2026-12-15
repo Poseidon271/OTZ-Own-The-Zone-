@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect } from "react";
 import {
   X,
   ChevronRight,
@@ -15,12 +15,10 @@ import {
   AlertCircle,
   FileCheck2,
   Sparkles,
-  ShoppingBag,
-  Check,
-  Loader2,
 } from "lucide-react";
 import { useBag } from "@/context/BagContext";
 import { formatIndianCurrency } from "@/data/marketplaceListings";
+import MarketplaceAddToCartButton from "@/components/marketplace/MarketplaceAddToCartButton";
 
 export default function ListingDetailDrawer({
   listing,
@@ -29,16 +27,6 @@ export default function ListingDetailDrawer({
   onOpenEnquire,
 }) {
   const { addToBag, removeFromBag, isInBag } = useBag();
-  const [addingSpec, setAddingSpec] = useState(null);
-  const [addedSpec, setAddedSpec] = useState(null);
-  const [specError, setSpecError] = useState({ spec: null, message: "" });
-  const feedbackTimerRef = useRef(null);
-
-  useEffect(() => {
-    return () => {
-      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-    };
-  }, []);
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -62,47 +50,36 @@ export default function ListingDetailDrawer({
       .filter(Boolean)
       .join(", ");
 
-  const handleAddVariantToCart = async (rate) => {
-    const specKey = rate?.option || listing.primaryOption || listing.formats?.[0] || "Standard Placement";
-    if (addingSpec === specKey) return;
+  const defaultDrawerSpecs =
+    (hasApprovedRates && listing.rateCardItems[0]?.option) ||
+    listing.primaryOption ||
+    listing.formats?.[0] ||
+    (hasApprovedRates ? "Standard Placement" : "Rate & Placement To Be Confirmed");
 
-    if (isInBag(listing.id, specKey)) {
-      setAddedSpec(specKey);
-      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-      feedbackTimerRef.current = setTimeout(() => setAddedSpec(null), 1800);
-      return;
-    }
-
-    setSpecError({ spec: null, message: "" });
-    setAddingSpec(specKey);
-    const res = await addToBag({
+  const buildVariantCartPayload = (rate) => {
+    const specKey = rate?.option || defaultDrawerSpecs;
+    const price = rate?.price !== undefined ? Number(rate.price) : hasApprovedRates ? Number(listing.startingSpend || 0) : 0;
+    return {
       id: listing.id,
       name: listing.title,
-      title: `${listing.title} (${listing.categoryLabel})`,
-      price: Number(rate?.price ?? listing.startingSpend ?? 0),
-      dailyRate: Number(rate?.price ?? listing.startingSpend ?? 0),
+      title: `${listing.title} (${listing.categoryLabel || "Media"})`,
+      price: Number.isFinite(price) && price > 0 ? price : 0,
+      dailyRate: Number.isFinite(price) && price > 0 ? price : 0,
       duration: 1,
-      reach: rate?.estimatedReach || `${listing.audienceMetricValue} (${listing.audienceMetricLabel})`,
+      reach: rate?.estimatedReach || `${listing.audienceMetricValue || "Verified"} (${listing.audienceMetricLabel || "Reach"})`,
       location: locationDisplay,
       image: listing.coverImage || "",
       logo: listing.logo || "",
-      category: listing.categoryLabel,
+      category: listing.categoryLabel || "Media",
       subCategory: specKey,
-      mediaType: listing.categoryLabel,
-      channelDomain: listing.categoryLabel,
+      mediaType: listing.categoryLabel || "Media",
+      channelDomain: listing.categoryLabel || "Media",
       specs: specKey,
       frequency: listing.subtitle || "Standard",
       languages: listing.languages || [],
-    });
-    setAddingSpec(null);
-
-    if (res?.success) {
-      setAddedSpec(specKey);
-      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-      feedbackTimerRef.current = setTimeout(() => setAddedSpec(null), 1800);
-    } else {
-      setSpecError({ spec: specKey, message: res?.error || "Unable to add variant to cart." });
-    }
+      rateCardStatus: listing.rateCardStatus || (hasApprovedRates ? "available" : "on_request"),
+      rateConfirmed: Boolean(hasApprovedRates && price > 0),
+    };
   };
 
   const handleToggleShortlist = () => {
@@ -364,41 +341,13 @@ export default function ListingDetailDrawer({
                         <p className="text-[10px] text-[#677E9E]">{rate.unit}</p>
                       </div>
                       <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleAddVariantToCart(rate)}
-                          disabled={addingSpec === rate.option}
-                          aria-label={`Add ${listing.title} (${rate.option}) to Cart`}
-                          className={`px-3 py-1.5 rounded-md border text-[11px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5A1F] disabled:opacity-60 disabled:cursor-not-allowed ${
-                            specError.spec === rate.option
-                              ? "bg-rose-950/60 border-rose-500/50 text-rose-300"
-                              : addedSpec === rate.option || isInBag(listing.id, rate.option)
-                              ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-300"
-                              : "bg-[#FF5A1F] hover:bg-[#E64E15] border-[#FF5A1F] text-white"
-                          }`}
-                        >
-                          {addingSpec === rate.option ? (
-                            <>
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                              <span>Adding...</span>
-                            </>
-                          ) : addedSpec === rate.option ? (
-                            <>
-                              <Check className="w-3 h-3" />
-                              <span>Added to Cart</span>
-                            </>
-                          ) : isInBag(listing.id, rate.option) ? (
-                            <>
-                              <Check className="w-3 h-3" />
-                              <span>In Cart</span>
-                            </>
-                          ) : (
-                            <>
-                              <ShoppingBag className="w-3 h-3" />
-                              <span>Add to Cart</span>
-                            </>
-                          )}
-                        </button>
+                        <MarketplaceAddToCartButton
+                          itemPayload={() => buildVariantCartPayload(rate)}
+                          listingName={`${listing.title} (${rate.option})`}
+                          listingId={listing.id}
+                          specs={rate.option}
+                          variant="drawer"
+                        />
                         <button
                           type="button"
                           onClick={() => onOpenEnquire(listing, rate)}
@@ -407,11 +356,6 @@ export default function ListingDetailDrawer({
                           Enquire
                         </button>
                       </div>
-                      {specError.spec === rate.option && specError.message && (
-                        <p role="alert" className="text-[10px] text-rose-300 font-medium">
-                          {specError.message}
-                        </p>
-                      )}
                     </div>
                   </div>
                 ))}
@@ -493,27 +437,36 @@ export default function ListingDetailDrawer({
         </div>
 
         {/* Sticky Drawer Footer */}
-        <div className="px-5 sm:px-6 py-4 bg-[#101828] border-t border-white/[0.08] flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
+        <div className="px-5 sm:px-6 py-4 bg-[#101828] border-t border-white/[0.08] flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+          <MarketplaceAddToCartButton
+            itemPayload={() => buildVariantCartPayload(hasApprovedRates ? listing.rateCardItems[0] : null)}
+            listingName={listing.title}
+            listingId={listing.id}
+            specs={defaultDrawerSpecs}
+            variant="card"
+            className="flex-1 py-2.5"
+          />
+
           <button
             type="button"
             onClick={handleToggleShortlist}
-            className={`flex-1 py-2.5 px-4 rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+            className={`py-2.5 px-3.5 rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
               isShortlisted
                 ? "bg-[#2BD67B]/15 border-[#2BD67B]/40 text-[#2BD67B]"
                 : "bg-[#13233C] hover:bg-[#192F52] border-white/[0.12] text-white"
             }`}
           >
             <Bookmark className={`w-4 h-4 ${isShortlisted ? "fill-current" : ""}`} />
-            <span>{isShortlisted ? "Saved in Shortlist" : "Add to Shortlist"}</span>
+            <span>{isShortlisted ? "Saved" : "Shortlist"}</span>
           </button>
 
           <button
             type="button"
             onClick={() => onOpenEnquire(listing)}
-            className="flex-[1.3] py-2.5 px-4 rounded-lg bg-[#FF5A1F] hover:bg-[#E64E15] text-xs font-bold text-white inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-md"
+            className="flex-[1.2] py-2.5 px-4 rounded-lg bg-[#FF5A1F] hover:bg-[#E64E15] text-xs font-bold text-white inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-md"
           >
             <Send className="w-4 h-4" />
-            <span>Enquire about this inventory</span>
+            <span>Enquire</span>
           </button>
         </div>
       </div>

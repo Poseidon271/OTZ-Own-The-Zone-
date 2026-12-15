@@ -8,9 +8,9 @@ import { ColumnLines } from "@/components/scrollx/column-lines";
 import MdiIcon from "@/components/MdiIcon";
 import MagazineEnquiryModal from "@/components/marketplace/MagazineEnquiryModal";
 import PublicationImage from "@/components/marketplace/PublicationImage";
+import MarketplaceAddToCartButton from "@/components/marketplace/MarketplaceAddToCartButton";
 import { resolvePublicationMedia } from "@/lib/publicationMediaResolver";
 import { getMagazineById, getAllMagazines, formatIndianCurrency, formatAudienceReach } from "@/lib/magazineData";
-import { useBag } from "@/context/BagContext";
 import {
   ChevronRight,
   BookOpen,
@@ -51,8 +51,6 @@ export default function MagazineDetailPage() {
       .slice(0, 3);
   }, [magazine, allMagazines]);
 
-  const { addToBag, removeFromBag, isInBag, setIsBagOpen } = useBag();
-
   const [isEnquiryModalOpen, setIsEnquiryModalOpen] = useState(false);
   const [selectedAdOptionForEnquiry, setSelectedAdOptionForEnquiry] = useState(null);
 
@@ -82,38 +80,41 @@ export default function MagazineDetailPage() {
     );
   }
 
-  const inBag = isInBag(magazine.id);
-
   const locationText =
     typeof magazine.location === "object"
       ? `${magazine.location.city}${magazine.location.state ? `, ${magazine.location.state}` : ""} • ${magazine.location.region || "National"}`
       : magazine.location || "National";
 
-  const handleBagToggle = () => {
-    if (inBag) {
-      removeFromBag(magazine.id);
-    } else {
-      addToBag({
-        id: magazine.id,
-        name: magazine.name,
-        title: `${magazine.name} Magazine Advertising`,
-        price: selectedAdOptionForEnquiry?.price || magazine.minimumSpend,
-        dailyRate: selectedAdOptionForEnquiry?.price || magazine.minimumSpend,
-        duration: 1,
-        reach: `${formatAudienceReach(magazine.audienceReach)} Readers`,
-        location: locationText,
-        image: magazine.coverImage || magazine.logo,
-        logo: magazine.logo,
-        category: magazine.category || "Lifestyle",
-        subCategory: "Magazine",
-        mediaType: "Magazine",
-        channelDomain: "Print Media",
-        specs: selectedAdOptionForEnquiry?.option || magazine.adOptions?.[0] || "Full Page Placement",
-        frequency: magazine.frequency || "Monthly",
-        languages: magazine.languages || [],
-      });
-    }
-  };
+  const hasConfirmedRate = Number(selectedAdOptionForEnquiry?.price || magazine.minimumSpend) > 0;
+  const resolvedPrice = hasConfirmedRate
+    ? Number(selectedAdOptionForEnquiry?.price || magazine.minimumSpend)
+    : 0;
+  const resolvedSpecs =
+    selectedAdOptionForEnquiry?.option ||
+    magazine.adOptions?.[0] ||
+    (hasConfirmedRate ? "Full Page Placement" : "Rate & Placement To Be Confirmed");
+
+  const buildMagazineCartPayload = () => ({
+    id: magazine.id,
+    name: magazine.name,
+    title: `${magazine.name} Magazine Advertising`,
+    price: resolvedPrice,
+    dailyRate: resolvedPrice,
+    duration: 1,
+    reach: `${formatAudienceReach(magazine.audienceReach)} Readers`,
+    location: locationText,
+    image: magazine.coverImage || magazine.logo,
+    logo: magazine.logo,
+    category: magazine.category || "Lifestyle",
+    subCategory: "Magazine",
+    mediaType: "Magazine",
+    channelDomain: "Print Media",
+    specs: resolvedSpecs,
+    frequency: magazine.frequency || "Monthly",
+    languages: magazine.languages || [],
+    rateCardStatus: magazine.rateCardStatus || (hasConfirmedRate ? "available" : "on_request"),
+    rateConfirmed: hasConfirmedRate,
+  });
 
   const handleOpenOptionEnquiry = (opt) => {
     setSelectedAdOptionForEnquiry(opt);
@@ -272,18 +273,15 @@ export default function MagazineDetailPage() {
                   <span>Enquire for Booking</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={handleBagToggle}
-                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-                    inBag
-                      ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-400"
-                      : "bg-[#132A4F] border-[#1E375C] text-[#A5B5CD] hover:text-white hover:border-[#FF5A1F]"
-                  }`}
-                >
-                  {inBag ? <Check className="w-3.5 h-3.5" /> : <ShoppingBag className="w-3.5 h-3.5" />}
-                  <span>{inBag ? "Added to Cart" : "Add to Media Cart"}</span>
-                </button>
+                <MarketplaceAddToCartButton
+                  itemPayload={buildMagazineCartPayload}
+                  listingName={magazine.name}
+                  listingId={magazine.id}
+                  specs={resolvedSpecs}
+                  allowRemoveToggle={true}
+                  variant="card"
+                  className="px-4 py-2.5 text-xs font-semibold"
+                />
 
                 <a
                   href={`https://wa.me/919999999999?text=Hi%2C%20I%20am%20interested%20in%20booking%20an%20ad%20in%20${encodeURIComponent(magazine.name)}`}

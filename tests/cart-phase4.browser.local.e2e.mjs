@@ -281,18 +281,30 @@ async function main() {
       }
     });
 
-    // TEST 1: Guest Cart on /marketplace using real "Add to Cart" button + Navbar badge + reload persistence
-    console.log("Browser Test 1: Guest cart Add to Cart + Navbar count + reload persistence on /marketplace");
+    // TEST 1: Universal Add to Cart on /marketplace (every rendered card has Add to Cart) + Navbar badge + reload persistence
+    console.log("Browser Test 1: Universal Add to Cart on /marketplace + Navbar count + reload persistence");
     await cdp.navigate(`${BASE_URL}/marketplace`);
-    const addBtnClicked = await cdp.waitFor(`
+    const universalCounts = await cdp.waitFor(`
       (() => {
-        const btns = Array.from(document.querySelectorAll("button"));
+        const cards = document.querySelectorAll("main article");
+        if (!cards.length) return false;
+        const addBtns = Array.from(cards).filter((c) =>
+          Array.from(c.querySelectorAll("button")).some((b) => /^\\s*Add to Cart\\s*$/i.test(b.textContent || ""))
+        );
+        return cards.length === addBtns.length ? { cards: cards.length, addBtns: addBtns.length } : false;
+      })()
+    `, 15000, "every /marketplace card renders Add to Cart");
+    assert.equal(universalCounts.cards, universalCounts.addBtns);
+
+    const addBtnClicked = await cdp.eval(`
+      (() => {
+        const btns = Array.from(document.querySelectorAll("main article button"));
         const target = btns.find((b) => /^\\s*Add to Cart\\s*$/i.test(b.textContent || ""));
         if (!target) return false;
         target.click();
         return true;
       })()
-    `, 15000, "Add to Cart button on /marketplace");
+    `);
     assert.equal(addBtnClicked, true);
 
     // If multi-variant listing opened ListingDetailDrawer, click the first variant's "Add to Cart" button inside the drawer

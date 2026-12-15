@@ -101,6 +101,11 @@ export async function load(url, context, nextLoad) {
         export class ListingsUnavailableError extends Error {}
         export const getHostListingIds = async (user) => globalThis.__MOCK_HOST_LISTING_IDS__(user);
         export const getListingSummaryForEnquiry = async (id) => globalThis.__MOCK_LISTING_SUMMARY__(id);
+        export const getListingForCartValidation = async (id) => {
+          if (globalThis.__MOCK_CART_LISTING__) return globalThis.__MOCK_CART_LISTING__(id);
+          const s = await globalThis.__MOCK_LISTING_SUMMARY__(id);
+          return s ? { raw_price: 0, pricing_packages: [], metadata_rate_status: "", ...s } : null;
+        };
       \`,
     };
   }
@@ -900,11 +905,16 @@ test("14. POST /api/cart validates listing IDs against trusted static catalogs &
     assert.equal(cartRows.length, before);
   }
 
-  // Unpublished operational listing rejected (400)
+  // Existing non-published operational listing (state: "submitted") is accepted with unconfirmed status
   const draftRes = await POST(
     makeReq("http://localhost:3000/api/cart", "POST", { listing_id: "AD-DRAFT", specs: "Print" })
   );
-  assert.equal(draftRes.status, 400);
+  assert.equal(draftRes.status, 200);
+  const draftBody = await draftRes.json();
+  const draftItem = draftBody.items.find((i) => i.id === "AD-DRAFT");
+  assert.equal(draftItem.rateCardStatus, "pending_review");
+  assert.equal(draftItem.rateConfirmed, false);
+  assert.equal(draftItem.price, 0);
 });
 
 test("15. PATCH /api/cart returns 404 if row is concurrently deleted between lookup and update", async () => {
@@ -1021,35 +1031,238 @@ test("17. POST /api/enquiry rejects non-string contact fields with 400 instead o
   }
 });
 
-test("18. Marketplace cards, ListingDetailDrawer, PublicationCardFlip, CardNav, and BagContext implement Add to Cart states, variant selection, and shared cartCount", () => {
+test("18. Universal Add to Cart: shared MarketplaceAddToCartButton, unconfirmed/status listings, future DB categories, and cart status labels", async () => {
+  const sharedBtnSrc = fs.readFileSync(path.join(root, "src/components/marketplace/MarketplaceAddToCartButton.jsx"), "utf8");
   const mktCardSrc = fs.readFileSync(path.join(root, "src/components/marketplace/MarketplaceCard.jsx"), "utf8");
   const drawerSrc = fs.readFileSync(path.join(root, "src/components/marketplace/ListingDetailDrawer.jsx"), "utf8");
   const flipCardSrc = fs.readFileSync(path.join(root, "src/components/marketplace/PublicationCardFlip.jsx"), "utf8");
-  const cardNavSrc = fs.readFileSync(path.join(root, "src/components/ui/CardNav.jsx"), "utf8");
+  const bagDrawerSrc = fs.readFileSync(path.join(root, "src/components/BagDrawer.jsx"), "utf8");
+  const cartPageSrc = fs.readFileSync(path.join(root, "src/app/cart/page.jsx"), "utf8");
   const bagCtxSrc = fs.readFileSync(path.join(root, "src/context/BagContext.js"), "utf8");
 
-  // BagContext.addToBag returns deterministic { success, alreadyInCart, error }
+  // BagContext.addToBag returns deterministic { success, alreadyInCart, error } & preserves rateCardStatus
   assert.ok(bagCtxSrc.includes("alreadyInCart: true"), "addToBag must report alreadyInCart without duplicating");
   assert.ok(bagCtxSrc.includes("return result;"), "addToBag must return async result");
+  assert.ok(bagCtxSrc.includes("rateCardStatus"), "BagContext must preserve rateCardStatus");
+  assert.ok(bagCtxSrc.includes("rateConfirmed"), "BagContext must preserve rateConfirmed");
 
-  // MarketplaceCard: Add to Cart for eligible listings, stopPropagation, loading/success/error, multi-variant drawer handoff
-  assert.ok(mktCardSrc.includes("Add to Cart"), "MarketplaceCard must render Add to Cart");
-  assert.ok(mktCardSrc.includes("Adding..."), "MarketplaceCard must show Adding... loading state");
-  assert.ok(mktCardSrc.includes("Added to Cart"), "MarketplaceCard must show Added to Cart success state");
-  assert.ok(mktCardSrc.includes("hasMultipleVariants"), "MarketplaceCard must require selection for multi-variant listings");
-  assert.ok(mktCardSrc.includes("e.stopPropagation()"), "MarketplaceCard Add to Cart must stopPropagation");
-  assert.ok(mktCardSrc.includes("hasApprovedRates ?"), "MarketplaceCard must gate Add to Cart on eligible listings");
+  // Shared button implements states & stopPropagation
+  assert.ok(sharedBtnSrc.includes("Add to Cart"), "Shared button must render Add to Cart");
+  assert.ok(sharedBtnSrc.includes("Adding..."), "Shared button must show Adding... loading state");
+  assert.ok(sharedBtnSrc.includes("Added to Cart"), "Shared button must show Added to Cart success state");
+  assert.ok(sharedBtnSrc.includes("e.stopPropagation()"), "Shared button must stopPropagation");
 
-  // ListingDetailDrawer: variant-specific Add to Cart per rateCardItems row
-  assert.ok(drawerSrc.includes("handleAddVariantToCart"), "ListingDetailDrawer must support variant-specific Add to Cart");
-  assert.ok(drawerSrc.includes("isInBag(listing.id, rate.option)"), "ListingDetailDrawer must track each variant independently");
+  // All 3 marketplace renderers use MarketplaceAddToCartButton without eligibility gates
+  assert.ok(mktCardSrc.includes("MarketplaceAddToCartButton"), "MarketplaceCard must use MarketplaceAddToCartButton");
+  assert.ok(!mktCardSrc.includes("hasApprovedRates ? (\n            <button"), "MarketplaceCard must not hide Add to Cart behind hasApprovedRates");
+  assert.ok(mktCardSrc.includes("Rate & Placement To Be Confirmed"), "MarketplaceCard must provide safe unconfirmed specs fallback");
+  assert.ok(flipCardSrc.includes("MarketplaceAddToCartButton"), "PublicationCardFlip must use MarketplaceAddToCartButton");
+  assert.ok(!flipCardSrc.includes("{isEligibleForCart &&"), "PublicationCardFlip must not gate Add to Cart on isEligibleForCart");
+  assert.ok(drawerSrc.includes("MarketplaceAddToCartButton"), "ListingDetailDrawer must use MarketplaceAddToCartButton");
 
-  // PublicationCardFlip (Newspapers & Magazines): Add to Cart + loading/success/error + eligibility check
-  assert.ok(flipCardSrc.includes("Add to Cart"), "PublicationCardFlip must render Add to Cart");
-  assert.ok(flipCardSrc.includes("Adding..."), "PublicationCardFlip must show Adding... state");
-  assert.ok(flipCardSrc.includes("Added to Cart"), "PublicationCardFlip must show Added to Cart state");
-  assert.ok(flipCardSrc.includes("isEligibleForCart"), "PublicationCardFlip must check cart eligibility");
+  // BagDrawer & /cart show unconfirmed rate & pending_review / expired warnings
+  assert.ok(bagDrawerSrc.includes("Rate to be confirmed"), "BagDrawer must show Rate to be confirmed");
+  assert.ok(bagDrawerSrc.includes("pending_review"), "BagDrawer must warn for pending_review listings");
+  assert.ok(bagDrawerSrc.includes("expired"), "BagDrawer must warn for expired listings");
+  assert.ok(cartPageSrc.includes("Rate to be confirmed"), "/cart must show Rate to be confirmed");
+  assert.ok(cartPageSrc.includes("pending_review"), "/cart must warn for pending_review listings");
+  assert.ok(cartPageSrc.includes("expired"), "/cart must warn for expired listings");
 
-  // CardNav navbar cart badge uses shared cartCount from useBag()
-  assert.ok(cardNavSrc.includes("const { cartCount } = useBag()"), "CardNav must read cartCount from useBag");
+  // Behavioral /api/cart POST for on_request, expired, and future published DB category without price fabrication
+  cartRows.length = 0;
+  currentMockUser = { id: USER_A, role: "brand", restricted: false };
+  mockListingSummaries["lst-future-space-1"] = {
+    id: "lst-future-space-1",
+    title: "Future Category Space",
+    state: "pending_review",
+  };
+
+  const unconfirmedRes = await POST(
+    makeReq("http://localhost:3000/api/cart", "POST", {
+      items: [
+        {
+          listing_id: "mkt-news-economic-times",
+          specs: "Rate & Placement To Be Confirmed",
+          duration: 1,
+          listing_data: {
+            title: "The Economic Times",
+            price: 0,
+            rateCardStatus: "on_request",
+            rateConfirmed: false,
+          },
+        },
+        {
+          listing_id: "mkt-outdoor-delhi-dnd-unipole",
+          specs: "Rate & Placement To Be Confirmed",
+          duration: 1,
+          listing_data: {
+            title: "Delhi-Noida DND Flyway Unipole Cluster",
+            price: 0,
+            rateCardStatus: "expired",
+            rateConfirmed: false,
+          },
+        },
+        {
+          listing_id: "lst-future-space-1",
+          specs: "Rate & Placement To Be Confirmed",
+          duration: 1,
+          listing_data: {
+            title: "Future Category Space",
+            category: "Spaceport Media",
+            price: 0,
+            rateCardStatus: "pending_review",
+            rateConfirmed: false,
+          },
+        },
+      ],
+    })
+  );
+  assert.equal(unconfirmedRes.status, 200);
+  const body = await unconfirmedRes.json();
+  assert.equal(body.addedCount, 3);
+  assert.equal(body.items.every((i) => i.price === 0 && i.rateConfirmed === false), true);
+  assert.ok(body.items.some((i) => i.rateCardStatus === "on_request"));
+  assert.ok(body.items.some((i) => i.rateCardStatus === "expired"));
+  assert.ok(body.items.some((i) => i.rateCardStatus === "pending_review"));
+});
+
+test("19. DB listing validation accepts published/pending_review/expired/on_request, rejects fabricated IDs, and enforces server truth", async () => {
+  cartRows.length = 0;
+  currentMockUser = { id: USER_A, role: "brand", restricted: false };
+
+  const dbFixture = {
+    "lst-pub-1": {
+      id: "lst-pub-1",
+      title: "Authoritative Published Billboard",
+      state: "published",
+      raw_price: 75000,
+      media_type: "Outdoor",
+      pricing_packages: [{ option: "Prime Evening Slot", price: 120000 }],
+      metadata_rate_status: "",
+    },
+    "lst-pend-1": {
+      id: "lst-pend-1",
+      title: "Pending Review Screen",
+      state: "pending_review",
+      raw_price: 90000,
+      media_type: "Digital",
+      pricing_packages: [],
+      metadata_rate_status: "",
+    },
+    "lst-exp-1": {
+      id: "lst-exp-1",
+      title: "Expired Unipole",
+      state: "expired",
+      raw_price: 60000,
+      media_type: "Outdoor",
+      pricing_packages: [],
+      metadata_rate_status: "",
+    },
+    "lst-req-1": {
+      id: "lst-req-1",
+      title: "On Request Transit Zone",
+      state: "on_request",
+      raw_price: 0,
+      media_type: "Airport",
+      pricing_packages: [],
+      metadata_rate_status: "",
+    },
+  };
+
+  globalThis.__MOCK_CART_LISTING__ = function mockCartListingLookup(id) {
+    return dbFixture[id] || null;
+  };
+  try {
+    // 1. Fabricated DB ID must be rejected with 404
+    const fabRes = await POST(
+      makeReq("http://localhost:3000/api/cart", "POST", {
+        listing_id: "lst-fabricated-nonexistent-999",
+        specs: "Rate & Placement To Be Confirmed",
+        listing_data: { title: "Spoofed", price: 999, rateCardStatus: "available", rateConfirmed: true },
+      })
+    );
+    assert.equal(fabRes.status, 404);
+
+    // 2. Published, pending_review, expired, on_request all accepted with server truth overriding client tampering
+    const multiRes = await POST(
+      makeReq("http://localhost:3000/api/cart", "POST", {
+        items: [
+          {
+            listing_id: "lst-pub-1",
+            specs: "Standard Placement",
+            listing_data: { title: "Tampered", price: 1, rateCardStatus: "expired", rateConfirmed: false },
+          },
+          {
+            listing_id: "lst-pub-1",
+            specs: "Prime Evening Slot",
+            listing_data: { title: "Tampered Variant", price: 1, rateCardStatus: "on_request", rateConfirmed: false },
+          },
+          {
+            listing_id: "lst-pend-1",
+            specs: "Rate & Placement To Be Confirmed",
+            listing_data: { title: "Spoofed Published", price: 999999, rateCardStatus: "available", rateConfirmed: true },
+          },
+          {
+            listing_id: "lst-exp-1",
+            specs: "Rate & Placement To Be Confirmed",
+            listing_data: { title: "Spoofed Active", price: 50000, rateCardStatus: "available", rateConfirmed: true },
+          },
+          {
+            listing_id: "lst-req-1",
+            specs: "Rate & Placement To Be Confirmed",
+            listing_data: { title: "Spoofed Fixed Price", price: 42000, rateCardStatus: "available", rateConfirmed: true },
+          },
+          {
+            listing_id: "mkt-news-economic-times",
+            specs: "Rate & Placement To Be Confirmed",
+            listing_data: { title: "Economic Times", price: 123456, rateCardStatus: "available", rateConfirmed: true },
+          },
+        ],
+      })
+    );
+    assert.equal(multiRes.status, 200);
+    const body = await multiRes.json();
+    assert.equal(body.addedCount, 6);
+
+    const pubStd = body.items.find((i) => i.id === "lst-pub-1" && i.specs === "Standard Placement");
+    const pubVar = body.items.find((i) => i.id === "lst-pub-1" && i.specs === "Prime Evening Slot");
+    const pend = body.items.find((i) => i.id === "lst-pend-1");
+    const exp = body.items.find((i) => i.id === "lst-exp-1");
+    const reqItem = body.items.find((i) => i.id === "lst-req-1");
+    const staticReq = body.items.find((i) => i.id === "mkt-news-economic-times");
+
+    assert.equal(pubStd.price, 75000);
+    assert.equal(pubStd.rateCardStatus, "available");
+    assert.equal(pubStd.rateConfirmed, true);
+    assert.equal(pubStd.title, "Authoritative Published Billboard");
+
+    assert.equal(pubVar.price, 120000);
+    assert.equal(pubVar.rateConfirmed, true);
+
+    assert.equal(pend.price, 0);
+    assert.equal(pend.rateCardStatus, "pending_review");
+    assert.equal(pend.rateConfirmed, false);
+
+    assert.equal(exp.price, 0);
+    assert.equal(exp.rateCardStatus, "expired");
+    assert.equal(exp.rateConfirmed, false);
+
+    assert.equal(reqItem.price, 0);
+    assert.equal(reqItem.rateCardStatus, "on_request");
+    assert.equal(reqItem.rateConfirmed, false);
+
+    assert.equal(staticReq.price, 0);
+    assert.equal(staticReq.rateCardStatus, "on_request");
+    assert.equal(staticReq.rateConfirmed, false);
+
+    // 3. Detail-page controls verification
+    const newsDetailSrc = fs.readFileSync(path.join(root, "src/app/marketplace/newspaper/[id]/page.jsx"), "utf8");
+    const magDetailSrc = fs.readFileSync(path.join(root, "src/app/marketplace/magazine/[id]/page.jsx"), "utf8");
+    const listingDetailSrc = fs.readFileSync(path.join(root, "src/app/listings/[id]/ListingClientPage.js"), "utf8");
+    assert.ok(newsDetailSrc.includes("MarketplaceAddToCartButton"), "Newspaper detail page must use MarketplaceAddToCartButton");
+    assert.ok(magDetailSrc.includes("MarketplaceAddToCartButton"), "Magazine detail page must use MarketplaceAddToCartButton");
+    assert.ok(listingDetailSrc.includes("Save Space to Shortlist"), "/listings/[id] intentionally retains shortlist control");
+  } finally {
+    globalThis.__MOCK_CART_LISTING__ = null;
+  }
 });

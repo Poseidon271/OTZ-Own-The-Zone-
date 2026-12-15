@@ -29,7 +29,7 @@ import { resolvePublicationMedia } from "@/lib/publicationMediaResolver";
 // Robust Indian Currency Formatter with fallback
 function formatIndianCurrency(num) {
   if (num === null || num === undefined || isNaN(Number(num)) || Number(num) <= 0) {
-    return "Price on Request";
+    return "Rate to be confirmed";
   }
   return new Intl.NumberFormat("en-IN", {
     style: "currency",
@@ -317,6 +317,20 @@ export default function CartPage() {
                           <h3 className="text-base sm:text-lg font-bold text-white font-display truncate">
                             {item.name || item.title}
                           </h3>
+
+                          {item.rateCardStatus === "pending_review" ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              Pending Review — Rate &amp; availability unconfirmed
+                            </span>
+                          ) : item.rateCardStatus === "expired" ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                              Expired Rate Card — Live spot quote required
+                            </span>
+                          ) : !(item.price > 0) || item.rateConfirmed === false ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-[#132A4F] text-[#A5B5CD] border border-[#1E375C]">
+                              Rate to be confirmed
+                            </span>
+                          ) : null}
 
                           {/* Placement Specs */}
                           <div className="text-xs text-[#A5B5CD] flex items-center gap-1.5">

@@ -895,6 +895,78 @@ export async function getListingSummaryForEnquiry(id) {
     owner_user_id: row.owner_user_id || null,
   };
 }
+/**
+ * Fetches minimum safe fields from `public.listings` to validate cart additions
+ * across all legitimate listing statuses without exposing private or moderation-only columns.
+ */
+export async function getListingForCartValidation(id) {
+  const cleanId =
+    typeof id === "string" || typeof id === "number" ? String(id).trim() : "";
+  if (!cleanId) {
+    return null;
+  }
+
+  const mapSafeCartRecord = (row) => {
+    const meta =
+      row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
+        ? row.metadata
+        : {};
+    const rawPackages = Array.isArray(meta.pricing_packages) ? meta.pricing_packages : [];
+    const pricingPackages = rawPackages
+      .map((pkg) => {
+        const option = String(pkg?.name || pkg?.option || "").trim();
+        const price = Number(pkg?.price);
+        return option && Number.isFinite(price) && price > 0 ? { option, price } : null;
+      })
+      .filter(Boolean);
+
+    const rawPrice = Number(row.raw_price);
+    const metaRateStatus =
+      typeof meta.rate_card_status === "string"
+        ? meta.rate_card_status.trim().toLowerCase()
+        : typeof meta.rateCardStatus === "string"
+        ? meta.rateCardStatus.trim().toLowerCase()
+        : "";
+
+    return {
+      id: String(row.id),
+      title: String(row.title || row.id),
+      state: String(row.state || "submitted").trim().toLowerCase(),
+      raw_price: Number.isFinite(rawPrice) && rawPrice > 0 ? rawPrice : 0,
+      media_type: String(row.media_type || ""),
+      pricing_packages: pricingPackages,
+      metadata_rate_status: metaRateStatus,
+    };
+  };
+
+  if (isServerSupabaseConfigured()) {
+    const supabase = getSupabaseReadClient(true);
+    const { data, error } = await supabase
+      .from("listings")
+      .select("id,title,state,raw_price,media_type,metadata")
+      .eq("id", cleanId)
+      .maybeSingle();
+
+    if (error) {
+      console.error("Supabase getListingForCartValidation failed:", error.message || error);
+      throw new ListingsUnavailableError("Listings database is temporarily unavailable.", 503);
+    }
+
+    if (!data) {
+      return null;
+    }
+
+    return mapSafeCartRecord(data);
+  }
+
+  assertLocalFallbackAllowed();
+  const row = db.find("listings", "id", cleanId);
+  if (!row) {
+    return null;
+  }
+
+  return mapSafeCartRecord(row);
+}
 
 /**
  * Returns all listing IDs owned by the authenticated host using server-derived identity.

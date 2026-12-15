@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState } from "react";
 import {
   Bookmark,
   MapPin,
@@ -8,12 +8,10 @@ import {
   CheckCircle2,
   ArrowRight,
   Clock,
-  ShoppingBag,
-  Check,
-  Loader2,
 } from "lucide-react";
 import { useBag } from "@/context/BagContext";
 import { formatIndianCurrency } from "@/data/marketplaceListings";
+import MarketplaceAddToCartButton from "@/components/marketplace/MarketplaceAddToCartButton";
 
 export default function MarketplaceCard({
   listing,
@@ -24,24 +22,15 @@ export default function MarketplaceCard({
   const { addToBag, removeFromBag, isInBag } = useBag();
   const [coverFailed, setCoverFailed] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
-  const [cartStatus, setCartStatus] = useState("idle"); // idle | loading | added | error
-  const [cartError, setCartError] = useState("");
-  const feedbackTimerRef = useRef(null);
 
-  useEffect(() => {
-    return () => {
-      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-    };
-  }, []);
-
-  const hasApprovedRates = listing.rateCardStatus === "available" && listing.startingSpend > 0;
+  const hasApprovedRates = listing.rateCardStatus === "available" && Number(listing.startingSpend) > 0;
   const rateCardItems = Array.isArray(listing.rateCardItems) ? listing.rateCardItems : [];
-  const hasMultipleVariants = rateCardItems.length > 1;
-  const defaultSpecs =
-    rateCardItems[0]?.option || listing.primaryOption || listing.formats?.[0] || "";
-  const isVariantInCart = hasMultipleVariants
-    ? isInBag(listing.id)
-    : isInBag(listing.id, defaultSpecs);
+  const hasMultipleVariants = hasApprovedRates && rateCardItems.length > 1;
+  const resolvedSpecs =
+    rateCardItems[0]?.option ||
+    listing.primaryOption ||
+    listing.formats?.[0] ||
+    (hasApprovedRates ? "Standard Placement" : "Rate & Placement To Be Confirmed");
   const isShortlisted = isInBag(listing.id);
 
   const locationDisplay =
@@ -59,21 +48,23 @@ export default function MarketplaceCard({
   const buildCartPayload = () => ({
     id: listing.id,
     name: listing.title,
-    title: `${listing.title} (${listing.categoryLabel})`,
-    price: hasApprovedRates ? listing.startingSpend : 0,
-    dailyRate: hasApprovedRates ? listing.startingSpend : 0,
+    title: `${listing.title} (${listing.categoryLabel || "Media"})`,
+    price: hasApprovedRates ? Number(listing.startingSpend) : 0,
+    dailyRate: hasApprovedRates ? Number(listing.startingSpend) : 0,
     duration: 1,
-    reach: `${listing.audienceMetricValue} (${listing.audienceMetricLabel})`,
+    reach: `${listing.audienceMetricValue || "Verified"} (${listing.audienceMetricLabel || "Reach"})`,
     location: locationDisplay,
     image: listing.coverImage || "",
     logo: listing.logo || "",
-    category: listing.categoryLabel,
-    subCategory: listing.primaryOption || listing.categoryLabel,
-    mediaType: listing.categoryLabel,
-    channelDomain: listing.categoryLabel,
-    specs: defaultSpecs || "Standard Placement",
+    category: listing.categoryLabel || "Media",
+    subCategory: listing.primaryOption || listing.categoryLabel || "Media",
+    mediaType: listing.categoryLabel || "Media",
+    channelDomain: listing.categoryLabel || "Media",
+    specs: resolvedSpecs,
     frequency: listing.subtitle || "Standard",
     languages: listing.languages || [],
+    rateCardStatus: listing.rateCardStatus || (hasApprovedRates ? "available" : "on_request"),
+    rateConfirmed: Boolean(hasApprovedRates),
   });
 
   const handleBookmarkClick = (e) => {
@@ -82,41 +73,6 @@ export default function MarketplaceCard({
       removeFromBag(listing.id);
     } else {
       addToBag(buildCartPayload());
-    }
-  };
-
-  const handleAddToCartClick = async (e) => {
-    e.stopPropagation();
-    if (cartStatus === "loading") return;
-
-    // Require explicit specification selection when multiple rate-card options exist
-    if (hasMultipleVariants) {
-      onOpenDetail(listing);
-      return;
-    }
-
-    if (isVariantInCart) {
-      setCartStatus("added");
-      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-      feedbackTimerRef.current = setTimeout(() => setCartStatus("idle"), 1800);
-      return;
-    }
-
-    setCartError("");
-    setCartStatus("loading");
-    const res = await addToBag(buildCartPayload());
-    if (res?.success) {
-      setCartStatus("added");
-      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-      feedbackTimerRef.current = setTimeout(() => setCartStatus("idle"), 1800);
-    } else {
-      setCartError(res?.error || "Unable to add to cart.");
-      setCartStatus("error");
-      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-      feedbackTimerRef.current = setTimeout(() => {
-        setCartStatus("idle");
-        setCartError("");
-      }, 3000);
     }
   };
 
@@ -278,82 +234,42 @@ export default function MarketplaceCard({
         </div>
       </div>
 
-      {/* 5. ACTION FOOTER */}
-      <div className="px-4 pb-4 pt-1 space-y-1.5">
-        <div className="flex items-center gap-2">
-          {hasApprovedRates ? (
-            <button
-              type="button"
-              onClick={handleAddToCartClick}
-              disabled={cartStatus === "loading"}
-              aria-label={
-                hasMultipleVariants
-                  ? `Add ${listing.title} to Cart (choose specification)`
-                  : isVariantInCart
-                  ? `${listing.title} is in cart`
-                  : `Add ${listing.title} to Cart`
-              }
-              className={`flex-[1.2] py-2 px-2.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5A1F] disabled:opacity-60 disabled:cursor-not-allowed ${
-                cartStatus === "error"
-                  ? "bg-rose-950/60 border-rose-500/50 text-rose-300"
-                  : cartStatus === "added" || (!hasMultipleVariants && isVariantInCart)
-                  ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-300"
-                  : "bg-[#13233C] hover:bg-[#192F52] border-[#FF5A1F]/40 hover:border-[#FF5A1F] text-white"
-              }`}
-            >
-              {cartStatus === "loading" ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  <span className="truncate">Adding...</span>
-                </>
-              ) : cartStatus === "added" ? (
-                <>
-                  <Check className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Added to Cart</span>
-                </>
-              ) : !hasMultipleVariants && isVariantInCart ? (
-                <>
-                  <Check className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">In Cart</span>
-                </>
-              ) : (
-                <>
-                  <ShoppingBag className="w-3.5 h-3.5 text-[#FF5A1F] shrink-0" />
-                  <span className="truncate">Add to Cart</span>
-                </>
-              )}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenEnquire(listing);
-              }}
-              className="flex-1 py-2 px-3 rounded-lg bg-[#13233C] hover:bg-[#192F52] border border-white/[0.1] text-xs font-semibold text-white transition-colors cursor-pointer text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5A1F]"
-            >
-              Enquire
-            </button>
-          )}
+      {/* 5. ACTION FOOTER (Universal Add to Cart + Enquire + Details) */}
+      <div className="px-4 pb-4 pt-1 flex items-center gap-1.5">
+        <MarketplaceAddToCartButton
+          itemPayload={buildCartPayload}
+          listingName={listing.title}
+          listingId={listing.id}
+          specs={resolvedSpecs}
+          requiresSpecSelection={hasMultipleVariants}
+          onRequestSpecSelection={() => onOpenDetail(listing)}
+          variant="compact"
+          className="flex-[1.15] min-w-0"
+        />
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenDetail(listing);
-            }}
-            className="flex-[1.2] py-2 px-3 rounded-lg bg-[#FF5A1F] hover:bg-[#E64E15] text-xs font-bold text-white transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-          >
-            <span className="truncate">{primaryCtaLabel}</span>
-            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenEnquire(listing);
+          }}
+          className="py-2 px-2.5 rounded-lg bg-[#13233C] hover:bg-[#192F52] border border-white/[0.1] text-xs font-semibold text-white transition-colors cursor-pointer text-center shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5A1F]"
+        >
+          Enquire
+        </button>
 
-        {cartStatus === "error" && cartError && (
-          <p role="alert" className="text-[11px] text-rose-300 font-medium truncate">
-            {cartError}
-          </p>
-        )}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenDetail(listing);
+          }}
+          aria-label={`${primaryCtaLabel} for ${listing.title}`}
+          className="flex-1 min-w-0 py-2 px-2.5 rounded-lg bg-[#FF5A1F] hover:bg-[#E64E15] text-xs font-bold text-white transition-colors cursor-pointer inline-flex items-center justify-center gap-1 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        >
+          <span className="truncate">{hasApprovedRates ? "Rates" : "Details"}</span>
+          <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+        </button>
       </div>
     </article>
   );

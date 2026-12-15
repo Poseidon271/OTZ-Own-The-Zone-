@@ -5,7 +5,7 @@ import { isValidUuid } from "@/lib/env";
 import { enforceRateLimit } from "@/lib/rateLimit";
 import { getStaticCatalogListing } from "@/lib/staticCatalogLookup";
 import {
-  getListingSummaryForEnquiry,
+  getListingForCartValidation,
   ListingsUnavailableError,
 } from "@/lib/listingsRepository";
 
@@ -114,6 +114,18 @@ function sanitizeListingSnapshot(raw, { listing_id, specs, duration }) {
         .slice(0, 20)
     : [];
 
+  const rawRateStatus = cleanText(src.rateCardStatus || "", 40).toLowerCase();
+  const allowedRateStatuses = new Set(["available", "on_request", "pending_review", "expired", "unconfirmed"]);
+  const rateCardStatus = allowedRateStatuses.has(rawRateStatus)
+    ? rawRateStatus
+    : safePrice > 0
+    ? "available"
+    : "on_request";
+  const rateConfirmed =
+    typeof src.rateConfirmed === "boolean"
+      ? src.rateConfirmed
+      : rateCardStatus === "available" && safePrice > 0;
+
   return {
     id: listing_id,
     title: cleanText(src.title || src.name || listing_id, 200) || listing_id,
@@ -140,6 +152,8 @@ function sanitizeListingSnapshot(raw, { listing_id, specs, duration }) {
     specs: typeof specs === "string" ? specs : "",
     frequency: cleanText(src.frequency || "Regular Edition", 80) || "Regular Edition",
     languages,
+    rateCardStatus,
+    rateConfirmed,
   };
 }
 
@@ -430,23 +444,93 @@ export async function POST(request) {
     const uniqueListingIds = Array.from(
       new Set(Array.from(dedupedMap.values()).map((item) => item.listing_id))
     );
+    const dbRecordsById = new Map();
     for (const listingId of uniqueListingIds) {
       const staticEntry = getStaticCatalogListing(listingId);
       if (staticEntry) {
         continue;
       }
-      const listingSummary = await getListingSummaryForEnquiry(listingId);
-      if (!listingSummary) {
+      const dbListing = await getListingForCartValidation(listingId);
+      if (!dbListing) {
         return NextResponse.json(
           { error: `Referenced listing was not found: ${listingId}` },
           { status: 404 }
         );
       }
-      if (listingSummary.state !== "published") {
+      if (dbListing.state === "deleted" || dbListing.state === "archived") {
         return NextResponse.json(
           { error: `Referenced listing is not available for cart: ${listingId}` },
           { status: 400 }
         );
+      }
+      dbRecordsById.set(listingId, dbListing);
+    }
+
+    for (const item of dedupedMap.values()) {
+      const staticTruth = getStaticCatalogListing(item.listing_id, item.specs);
+      if (staticTruth) {
+        item.listing_data = {
+          ...item.listing_data,
+          title: item.listing_data.title || staticTruth.title,
+          price: staticTruth.price,
+          dailyRate: staticTruth.price,
+          rateCardStatus: staticTruth.rateCardStatus,
+          rateConfirmed: staticTruth.rateConfirmed,
+        };
+        continue;
+      }
+
+      const dbRecord = dbRecordsById.get(item.listing_id);
+      if (dbRecord) {
+        const dbState = String(dbRecord.state || "submitted").toLowerCase();
+        const metaStatus = String(dbRecord.metadata_rate_status || "").toLowerCase();
+        let authoritativeStatus = "on_request";
+        let authoritativePrice = 0;
+        let authoritativeConfirmed = false;
+
+        if (dbState !== "published") {
+          authoritativeStatus =
+            dbState === "expired"
+              ? "expired"
+              : dbState === "on_request"
+              ? "on_request"
+              : "pending_review";
+        } else if (
+          metaStatus === "expired" ||
+          metaStatus === "pending_review" ||
+          metaStatus === "on_request"
+        ) {
+          authoritativeStatus = metaStatus;
+        } else {
+          const cleanSpecs = String(item.specs || "").trim().toLowerCase();
+          const packages = Array.isArray(dbRecord.pricing_packages)
+            ? dbRecord.pricing_packages
+            : [];
+          const matchedPkg = cleanSpecs
+            ? packages.find(
+                (p) => String(p?.option || "").trim().toLowerCase() === cleanSpecs
+              )
+            : null;
+          const rawPrice = Number(matchedPkg?.price ?? dbRecord.raw_price ?? 0);
+          if (Number.isFinite(rawPrice) && rawPrice > 0) {
+            authoritativePrice = rawPrice;
+            authoritativeStatus = "available";
+            authoritativeConfirmed = true;
+          } else {
+            authoritativeStatus = "on_request";
+          }
+        }
+
+        const safeTitle = cleanText(dbRecord.title || item.listing_id, 200) || item.listing_id;
+        item.listing_data = {
+          ...item.listing_data,
+          title: safeTitle,
+          name: safeTitle,
+          price: authoritativePrice,
+          dailyRate: authoritativePrice,
+          rateCardStatus: authoritativeStatus,
+          rateConfirmed: authoritativeConfirmed,
+        };
       }
     }
 

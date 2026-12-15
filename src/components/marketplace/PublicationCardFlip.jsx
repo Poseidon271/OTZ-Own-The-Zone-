@@ -1,9 +1,8 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useBag } from "@/context/BagContext";
 import {
   CardFlip,
   CardFlipFront,
@@ -19,13 +18,11 @@ import {
   Users,
   MapPin,
   Globe,
-  ShoppingBag,
-  Check,
   ArrowRight,
   Calendar,
   Info,
-  Loader2,
 } from "lucide-react";
+import MarketplaceAddToCartButton from "@/components/marketplace/MarketplaceAddToCartButton";
 import NewspaperEnquiryModal from "./NewspaperEnquiryModal";
 import MagazineEnquiryModal from "./MagazineEnquiryModal";
 import PublicationImage from "./PublicationImage";
@@ -47,25 +44,18 @@ function formatAudienceReach(count) {
 
 export default function PublicationCardFlip({ publication, type = "newspaper" }) {
   const router = useRouter();
-  const { addToBag, removeFromBag, isInBag } = useBag();
   const [isEnquiryOpen, setIsEnquiryOpen] = useState(false);
-  const [cartStatus, setCartStatus] = useState("idle"); // idle | loading | added | error
-  const [cartError, setCartError] = useState("");
-  const feedbackTimerRef = useRef(null);
-
-  useEffect(() => {
-    return () => {
-      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-    };
-  }, []);
 
   const isNewspaper = type === "newspaper";
   const item = publication;
-  const isEligibleForCart = Number(item?.minimumSpend) > 0;
+  const hasConfirmedRate = Number(item?.minimumSpend) > 0;
   const defaultSpecs =
-    item.adOptions?.[0] ||
-    (isNewspaper ? "Front Page Broadsheet" : "Full Page Placement");
-  const inBag = isInBag(item.id, defaultSpecs) || isInBag(item.id);
+    (Array.isArray(item.adOptions) && item.adOptions[0]) ||
+    (hasConfirmedRate
+      ? isNewspaper
+        ? "Front Page Broadsheet"
+        : "Full Page Placement"
+      : "Rate & Placement To Be Confirmed");
   const media = resolvePublicationMedia(item, type);
 
   const locationText =
@@ -85,89 +75,29 @@ export default function PublicationCardFlip({ publication, type = "newspaper" })
       ? `/marketplace/newspaper/${item.id}`
       : `/marketplace/magazine/${item.id}`);
 
-  const handleBagToggle = async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (cartStatus === "loading") return;
-
-    if (inBag) {
-      setCartStatus("loading");
-      await removeFromBag(item.id);
-      setCartStatus("idle");
-      return;
-    }
-
-    setCartError("");
-    setCartStatus("loading");
-    const res = await addToBag({
-      id: item.id,
-      name: item.name,
-      title: `${item.name} ${isNewspaper ? "Newspaper" : "Magazine"} Advertising`,
-      price: item.minimumSpend,
-      dailyRate: item.minimumSpend,
-      duration: 1,
-      reach: `${formatAudienceReach(item.audienceReach)} ${
-        isNewspaper ? "Daily Readers" : "Readers"
-      }`,
-      location: locationText,
-      image: media.coverImage,
-      logo: media.logo,
-      category: item.category || (isNewspaper ? "National Daily" : "General Interest"),
-      subCategory: isNewspaper ? "Newspaper" : "Magazine",
-      mediaType: isNewspaper ? "Newspaper" : "Magazine",
-      channelDomain: "Print Media",
-      specs: defaultSpecs,
-      frequency: item.frequency || (isNewspaper ? "Daily" : "Monthly"),
-      languages: item.languages || [],
-    });
-
-    if (res?.success) {
-      setCartStatus("added");
-      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-      feedbackTimerRef.current = setTimeout(() => setCartStatus("idle"), 1800);
-    } else {
-      setCartError(res?.error || "Unable to add to cart.");
-      setCartStatus("error");
-      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-      feedbackTimerRef.current = setTimeout(() => {
-        setCartStatus("idle");
-        setCartError("");
-      }, 3000);
-    }
-  };
-
-  const renderCartButtonContent = () => {
-    if (cartStatus === "loading") {
-      return (
-        <>
-          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-          <span className="truncate">Adding...</span>
-        </>
-      );
-    }
-    if (cartStatus === "added") {
-      return (
-        <>
-          <Check className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">Added to Cart</span>
-        </>
-      );
-    }
-    if (inBag) {
-      return (
-        <>
-          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          <span className="truncate">In Cart</span>
-        </>
-      );
-    }
-    return (
-      <>
-        <ShoppingBag className="w-3.5 h-3.5 text-[#FF5A1F] shrink-0" />
-        <span className="truncate">Add to Cart</span>
-      </>
-    );
-  };
+  const buildPublicationCartPayload = () => ({
+    id: item.id,
+    name: item.name,
+    title: `${item.name} ${isNewspaper ? "Newspaper" : "Magazine"} Advertising`,
+    price: hasConfirmedRate ? Number(item.minimumSpend) : 0,
+    dailyRate: hasConfirmedRate ? Number(item.minimumSpend) : 0,
+    duration: 1,
+    reach: `${formatAudienceReach(item.audienceReach)} ${
+      isNewspaper ? "Daily Readers" : "Readers"
+    }`,
+    location: locationText,
+    image: media.coverImage,
+    logo: media.logo,
+    category: item.category || (isNewspaper ? "National Daily" : "General Interest"),
+    subCategory: isNewspaper ? "Newspaper" : "Magazine",
+    mediaType: isNewspaper ? "Newspaper" : "Magazine",
+    channelDomain: "Print Media",
+    specs: defaultSpecs,
+    frequency: item.frequency || (isNewspaper ? "Daily" : "Monthly"),
+    languages: item.languages || [],
+    rateCardStatus: item.rateCardStatus || (hasConfirmedRate ? "available" : "on_request"),
+    rateConfirmed: hasConfirmedRate,
+  });
 
   const handleEnquiryClick = (e) => {
     e.preventDefault();
@@ -287,24 +217,14 @@ export default function PublicationCardFlip({ publication, type = "newspaper" })
 
             {/* Front Footer Actions */}
             <CardFlipFooter className="p-0 pt-3 border-t border-[#1E375C] flex items-center gap-1.5">
-              {isEligibleForCart && (
-                <button
-                  type="button"
-                  onClick={handleBagToggle}
-                  disabled={cartStatus === "loading"}
-                  title={cartStatus === "error" ? cartError : inBag ? "Remove from Media Cart" : "Add to Cart"}
-                  className={`py-2 px-2.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer inline-flex items-center justify-center gap-1 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5A1F] disabled:opacity-60 disabled:cursor-not-allowed ${
-                    cartStatus === "error"
-                      ? "bg-rose-950/60 border-rose-500/50 text-rose-300"
-                      : cartStatus === "added" || inBag
-                      ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-300"
-                      : "bg-[#132A4F] border-[#FF5A1F]/40 text-white hover:border-[#FF5A1F]"
-                  }`}
-                  aria-label={inBag ? `Remove ${item.name} from Cart` : `Add ${item.name} to Cart`}
-                >
-                  {renderCartButtonContent()}
-                </button>
-              )}
+              <MarketplaceAddToCartButton
+                itemPayload={buildPublicationCartPayload}
+                listingName={item.name}
+                listingId={item.id}
+                specs={defaultSpecs}
+                allowRemoveToggle={true}
+                variant="compact"
+              />
 
               <button
                 type="button"
@@ -436,24 +356,14 @@ export default function PublicationCardFlip({ publication, type = "newspaper" })
 
           {/* Back Footer Actions: Add to Cart, Enquire, View Details */}
           <CardFlipFooter className="p-0 pt-3 border-t border-[#1E375C] flex items-center gap-1.5 shrink-0">
-            {isEligibleForCart && (
-              <button
-                type="button"
-                onClick={handleBagToggle}
-                disabled={cartStatus === "loading"}
-                title={cartStatus === "error" ? cartError : inBag ? "Remove from Media Cart" : "Add to Cart"}
-                className={`py-2 px-2.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer inline-flex items-center justify-center gap-1 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5A1F] disabled:opacity-60 disabled:cursor-not-allowed ${
-                  cartStatus === "error"
-                    ? "bg-rose-950/60 border-rose-500/50 text-rose-300"
-                    : cartStatus === "added" || inBag
-                    ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-300"
-                    : "bg-[#132A4F] border-[#FF5A1F]/40 text-white hover:border-[#FF5A1F]"
-                }`}
-                aria-label={inBag ? `Remove ${item.name} from Cart` : `Add ${item.name} to Cart`}
-              >
-                {renderCartButtonContent()}
-              </button>
-            )}
+            <MarketplaceAddToCartButton
+              itemPayload={buildPublicationCartPayload}
+              listingName={item.name}
+              listingId={item.id}
+              specs={defaultSpecs}
+              allowRemoveToggle={true}
+              variant="compact"
+            />
 
             <button
               type="button"

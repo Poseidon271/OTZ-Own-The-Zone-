@@ -8,9 +8,9 @@ import { ColumnLines } from "@/components/scrollx/column-lines";
 import MdiIcon from "@/components/MdiIcon";
 import NewspaperEnquiryModal from "@/components/marketplace/NewspaperEnquiryModal";
 import PublicationImage from "@/components/marketplace/PublicationImage";
+import MarketplaceAddToCartButton from "@/components/marketplace/MarketplaceAddToCartButton";
 import { resolvePublicationMedia } from "@/lib/publicationMediaResolver";
 import { getNewspaperById, getAllNewspapers, formatIndianCurrency, formatAudienceReach } from "@/lib/newspaperData";
-import { useBag } from "@/context/BagContext";
 import {
   ChevronRight,
   Newspaper,
@@ -48,8 +48,6 @@ export default function NewspaperDetailPage() {
       .slice(0, 3);
   }, [newspaper, allNewspapers]);
 
-  const { addToBag, removeFromBag, isInBag, setIsBagOpen } = useBag();
-
   const [isEnquiryModalOpen, setIsEnquiryModalOpen] = useState(false);
   const [selectedAdOptionForEnquiry, setSelectedAdOptionForEnquiry] = useState(null);
 
@@ -79,38 +77,41 @@ export default function NewspaperDetailPage() {
     );
   }
 
-  const inBag = isInBag(newspaper.id);
-
   const locationText =
     typeof newspaper.location === "object"
       ? `${newspaper.location.city}${newspaper.location.state ? `, ${newspaper.location.state}` : ""} • ${newspaper.location.region || "National"}`
       : newspaper.location || "National";
 
-  const handleBagToggle = () => {
-    if (inBag) {
-      removeFromBag(newspaper.id);
-    } else {
-      addToBag({
-        id: newspaper.id,
-        name: newspaper.name,
-        title: `${newspaper.name} Newspaper Advertising`,
-        price: selectedAdOptionForEnquiry?.price || newspaper.minimumSpend,
-        dailyRate: selectedAdOptionForEnquiry?.price || newspaper.minimumSpend,
-        duration: 1,
-        reach: `${formatAudienceReach(newspaper.audienceReach)} Daily Readers`,
-        location: locationText,
-        image: newspaper.coverImage || newspaper.logo,
-        logo: newspaper.logo,
-        category: newspaper.category || "General Interest",
-        subCategory: "Newspaper",
-        mediaType: "Newspaper",
-        channelDomain: "Print Media",
-        specs: selectedAdOptionForEnquiry?.option || newspaper.adOptions?.[0] || "Front Page Broadsheet",
-        frequency: newspaper.frequency || "Daily",
-        languages: newspaper.languages || [],
-      });
-    }
-  };
+  const hasConfirmedRate = Number(selectedAdOptionForEnquiry?.price || newspaper.minimumSpend) > 0;
+  const resolvedPrice = hasConfirmedRate
+    ? Number(selectedAdOptionForEnquiry?.price || newspaper.minimumSpend)
+    : 0;
+  const resolvedSpecs =
+    selectedAdOptionForEnquiry?.option ||
+    newspaper.adOptions?.[0] ||
+    (hasConfirmedRate ? "Front Page Broadsheet" : "Rate & Placement To Be Confirmed");
+
+  const buildNewspaperCartPayload = () => ({
+    id: newspaper.id,
+    name: newspaper.name,
+    title: `${newspaper.name} Newspaper Advertising`,
+    price: resolvedPrice,
+    dailyRate: resolvedPrice,
+    duration: 1,
+    reach: `${formatAudienceReach(newspaper.audienceReach)} Daily Readers`,
+    location: locationText,
+    image: newspaper.coverImage || newspaper.logo,
+    logo: newspaper.logo,
+    category: newspaper.category || "General Interest",
+    subCategory: "Newspaper",
+    mediaType: "Newspaper",
+    channelDomain: "Print Media",
+    specs: resolvedSpecs,
+    frequency: newspaper.frequency || "Daily",
+    languages: newspaper.languages || [],
+    rateCardStatus: newspaper.rateCardStatus || (hasConfirmedRate ? "available" : "on_request"),
+    rateConfirmed: hasConfirmedRate,
+  });
 
   const handleOpenOptionEnquiry = (opt) => {
     setSelectedAdOptionForEnquiry(opt);
@@ -269,18 +270,15 @@ export default function NewspaperDetailPage() {
                   <span>Enquire for Booking</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={handleBagToggle}
-                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-                    inBag
-                      ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-400"
-                      : "bg-[#132A4F] border-[#1E375C] text-[#A5B5CD] hover:text-white hover:border-[#FF5A1F]"
-                  }`}
-                >
-                  {inBag ? <Check className="w-3.5 h-3.5" /> : <ShoppingBag className="w-3.5 h-3.5" />}
-                  <span>{inBag ? "Added to Cart" : "Add to Media Cart"}</span>
-                </button>
+                <MarketplaceAddToCartButton
+                  itemPayload={buildNewspaperCartPayload}
+                  listingName={newspaper.name}
+                  listingId={newspaper.id}
+                  specs={resolvedSpecs}
+                  allowRemoveToggle={true}
+                  variant="card"
+                  className="px-4 py-2.5 text-xs font-semibold"
+                />
 
                 <a
                   href={`https://wa.me/919999999999?text=Hi%2C%20I%20am%20interested%20in%20booking%20an%20ad%20in%20${encodeURIComponent(newspaper.name)}`}
