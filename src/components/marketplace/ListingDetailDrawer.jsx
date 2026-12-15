@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import {
   X,
   ChevronRight,
@@ -15,6 +15,9 @@ import {
   AlertCircle,
   FileCheck2,
   Sparkles,
+  ShoppingBag,
+  Check,
+  Loader2,
 } from "lucide-react";
 import { useBag } from "@/context/BagContext";
 import { formatIndianCurrency } from "@/data/marketplaceListings";
@@ -26,6 +29,16 @@ export default function ListingDetailDrawer({
   onOpenEnquire,
 }) {
   const { addToBag, removeFromBag, isInBag } = useBag();
+  const [addingSpec, setAddingSpec] = useState(null);
+  const [addedSpec, setAddedSpec] = useState(null);
+  const [specError, setSpecError] = useState({ spec: null, message: "" });
+  const feedbackTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -48,6 +61,49 @@ export default function ListingDetailDrawer({
     [listing.location?.city, listing.location?.state, listing.location?.region]
       .filter(Boolean)
       .join(", ");
+
+  const handleAddVariantToCart = async (rate) => {
+    const specKey = rate?.option || listing.primaryOption || listing.formats?.[0] || "Standard Placement";
+    if (addingSpec === specKey) return;
+
+    if (isInBag(listing.id, specKey)) {
+      setAddedSpec(specKey);
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = setTimeout(() => setAddedSpec(null), 1800);
+      return;
+    }
+
+    setSpecError({ spec: null, message: "" });
+    setAddingSpec(specKey);
+    const res = await addToBag({
+      id: listing.id,
+      name: listing.title,
+      title: `${listing.title} (${listing.categoryLabel})`,
+      price: Number(rate?.price ?? listing.startingSpend ?? 0),
+      dailyRate: Number(rate?.price ?? listing.startingSpend ?? 0),
+      duration: 1,
+      reach: rate?.estimatedReach || `${listing.audienceMetricValue} (${listing.audienceMetricLabel})`,
+      location: locationDisplay,
+      image: listing.coverImage || "",
+      logo: listing.logo || "",
+      category: listing.categoryLabel,
+      subCategory: specKey,
+      mediaType: listing.categoryLabel,
+      channelDomain: listing.categoryLabel,
+      specs: specKey,
+      frequency: listing.subtitle || "Standard",
+      languages: listing.languages || [],
+    });
+    setAddingSpec(null);
+
+    if (res?.success) {
+      setAddedSpec(specKey);
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = setTimeout(() => setAddedSpec(null), 1800);
+    } else {
+      setSpecError({ spec: specKey, message: res?.error || "Unable to add variant to cart." });
+    }
+  };
 
   const handleToggleShortlist = () => {
     if (isShortlisted) {
@@ -307,13 +363,55 @@ export default function ListingDetailDrawer({
                         </p>
                         <p className="text-[10px] text-[#677E9E]">{rate.unit}</p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onOpenEnquire(listing, rate)}
-                        className="px-3 py-1.5 rounded-md bg-[#13233C] hover:bg-[#FF5A1F] border border-white/[0.1] hover:border-[#FF5A1F] text-[11px] font-semibold text-white transition-colors cursor-pointer"
-                      >
-                        Book / Enquire
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleAddVariantToCart(rate)}
+                          disabled={addingSpec === rate.option}
+                          aria-label={`Add ${listing.title} (${rate.option}) to Cart`}
+                          className={`px-3 py-1.5 rounded-md border text-[11px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5A1F] disabled:opacity-60 disabled:cursor-not-allowed ${
+                            specError.spec === rate.option
+                              ? "bg-rose-950/60 border-rose-500/50 text-rose-300"
+                              : addedSpec === rate.option || isInBag(listing.id, rate.option)
+                              ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-300"
+                              : "bg-[#FF5A1F] hover:bg-[#E64E15] border-[#FF5A1F] text-white"
+                          }`}
+                        >
+                          {addingSpec === rate.option ? (
+                            <>
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                              <span>Adding...</span>
+                            </>
+                          ) : addedSpec === rate.option ? (
+                            <>
+                              <Check className="w-3 h-3" />
+                              <span>Added to Cart</span>
+                            </>
+                          ) : isInBag(listing.id, rate.option) ? (
+                            <>
+                              <Check className="w-3 h-3" />
+                              <span>In Cart</span>
+                            </>
+                          ) : (
+                            <>
+                              <ShoppingBag className="w-3 h-3" />
+                              <span>Add to Cart</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenEnquire(listing, rate)}
+                          className="px-3 py-1.5 rounded-md bg-[#13233C] hover:bg-[#192F52] border border-white/[0.1] hover:border-[#FF5A1F]/60 text-[11px] font-semibold text-white transition-colors cursor-pointer"
+                        >
+                          Enquire
+                        </button>
+                      </div>
+                      {specError.spec === rate.option && specError.message && (
+                        <p role="alert" className="text-[10px] text-rose-300 font-medium">
+                          {specError.message}
+                        </p>
+                      )}
                     </div>
                   </div>
                 ))}

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useBag } from "@/context/BagContext";
@@ -24,6 +24,7 @@ import {
   ArrowRight,
   Calendar,
   Info,
+  Loader2,
 } from "lucide-react";
 import NewspaperEnquiryModal from "./NewspaperEnquiryModal";
 import MagazineEnquiryModal from "./MagazineEnquiryModal";
@@ -48,10 +49,23 @@ export default function PublicationCardFlip({ publication, type = "newspaper" })
   const router = useRouter();
   const { addToBag, removeFromBag, isInBag } = useBag();
   const [isEnquiryOpen, setIsEnquiryOpen] = useState(false);
+  const [cartStatus, setCartStatus] = useState("idle"); // idle | loading | added | error
+  const [cartError, setCartError] = useState("");
+  const feedbackTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    };
+  }, []);
 
   const isNewspaper = type === "newspaper";
   const item = publication;
-  const inBag = isInBag(item.id);
+  const isEligibleForCart = Number(item?.minimumSpend) > 0;
+  const defaultSpecs =
+    item.adOptions?.[0] ||
+    (isNewspaper ? "Front Page Broadsheet" : "Full Page Placement");
+  const inBag = isInBag(item.id, defaultSpecs) || isInBag(item.id);
   const media = resolvePublicationMedia(item, type);
 
   const locationText =
@@ -65,40 +79,94 @@ export default function PublicationCardFlip({ publication, type = "newspaper" })
         }`
       : item.location || "National";
 
-  const detailHref = isNewspaper
-    ? `/marketplace/newspaper/${item.id}`
-    : `/marketplace/magazine/${item.id}`;
+  const detailHref =
+    item.detailHrefOverride ||
+    (isNewspaper
+      ? `/marketplace/newspaper/${item.id}`
+      : `/marketplace/magazine/${item.id}`);
 
-  const handleBagToggle = (e) => {
+  const handleBagToggle = async (e) => {
     e.preventDefault();
     e.stopPropagation();
+    if (cartStatus === "loading") return;
+
     if (inBag) {
-      removeFromBag(item.id);
-    } else {
-      addToBag({
-        id: item.id,
-        name: item.name,
-        title: `${item.name} ${isNewspaper ? "Newspaper" : "Magazine"} Advertising`,
-        price: item.minimumSpend,
-        dailyRate: item.minimumSpend,
-        duration: 1,
-        reach: `${formatAudienceReach(item.audienceReach)} ${
-          isNewspaper ? "Daily Readers" : "Readers"
-        }`,
-        location: locationText,
-        image: media.coverImage,
-        logo: media.logo,
-        category: item.category || (isNewspaper ? "National Daily" : "General Interest"),
-        subCategory: isNewspaper ? "Newspaper" : "Magazine",
-        mediaType: isNewspaper ? "Newspaper" : "Magazine",
-        channelDomain: "Print Media",
-        specs:
-          item.adOptions?.[0] ||
-          (isNewspaper ? "Front Page Broadsheet" : "Full Page Placement"),
-        frequency: item.frequency || (isNewspaper ? "Daily" : "Monthly"),
-        languages: item.languages || [],
-      });
+      setCartStatus("loading");
+      await removeFromBag(item.id);
+      setCartStatus("idle");
+      return;
     }
+
+    setCartError("");
+    setCartStatus("loading");
+    const res = await addToBag({
+      id: item.id,
+      name: item.name,
+      title: `${item.name} ${isNewspaper ? "Newspaper" : "Magazine"} Advertising`,
+      price: item.minimumSpend,
+      dailyRate: item.minimumSpend,
+      duration: 1,
+      reach: `${formatAudienceReach(item.audienceReach)} ${
+        isNewspaper ? "Daily Readers" : "Readers"
+      }`,
+      location: locationText,
+      image: media.coverImage,
+      logo: media.logo,
+      category: item.category || (isNewspaper ? "National Daily" : "General Interest"),
+      subCategory: isNewspaper ? "Newspaper" : "Magazine",
+      mediaType: isNewspaper ? "Newspaper" : "Magazine",
+      channelDomain: "Print Media",
+      specs: defaultSpecs,
+      frequency: item.frequency || (isNewspaper ? "Daily" : "Monthly"),
+      languages: item.languages || [],
+    });
+
+    if (res?.success) {
+      setCartStatus("added");
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = setTimeout(() => setCartStatus("idle"), 1800);
+    } else {
+      setCartError(res?.error || "Unable to add to cart.");
+      setCartStatus("error");
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = setTimeout(() => {
+        setCartStatus("idle");
+        setCartError("");
+      }, 3000);
+    }
+  };
+
+  const renderCartButtonContent = () => {
+    if (cartStatus === "loading") {
+      return (
+        <>
+          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <span className="truncate">Adding...</span>
+        </>
+      );
+    }
+    if (cartStatus === "added") {
+      return (
+        <>
+          <Check className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">Added to Cart</span>
+        </>
+      );
+    }
+    if (inBag) {
+      return (
+        <>
+          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span className="truncate">In Cart</span>
+        </>
+      );
+    }
+    return (
+      <>
+        <ShoppingBag className="w-3.5 h-3.5 text-[#FF5A1F] shrink-0" />
+        <span className="truncate">Add to Cart</span>
+      </>
+    );
   };
 
   const handleEnquiryClick = (e) => {
@@ -218,25 +286,30 @@ export default function PublicationCardFlip({ publication, type = "newspaper" })
             </CardFlipContent>
 
             {/* Front Footer Actions */}
-            <CardFlipFooter className="p-0 pt-3 border-t border-[#1E375C] flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleBagToggle}
-                title={inBag ? "Remove from Media Cart" : "Add to Media Cart"}
-                className={`p-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer flex items-center justify-center shrink-0 ${
-                  inBag
-                    ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-400"
-                    : "bg-[#132A4F] border-[#1E375C] text-[#A5B5CD] hover:text-white hover:border-[#FF5A1F]"
-                }`}
-                aria-label={inBag ? "Remove from Media Cart" : "Add to Media Cart"}
-              >
-                {inBag ? <Check className="w-4 h-4 text-emerald-400" /> : <ShoppingBag className="w-4 h-4" />}
-              </button>
+            <CardFlipFooter className="p-0 pt-3 border-t border-[#1E375C] flex items-center gap-1.5">
+              {isEligibleForCart && (
+                <button
+                  type="button"
+                  onClick={handleBagToggle}
+                  disabled={cartStatus === "loading"}
+                  title={cartStatus === "error" ? cartError : inBag ? "Remove from Media Cart" : "Add to Cart"}
+                  className={`py-2 px-2.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer inline-flex items-center justify-center gap-1 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5A1F] disabled:opacity-60 disabled:cursor-not-allowed ${
+                    cartStatus === "error"
+                      ? "bg-rose-950/60 border-rose-500/50 text-rose-300"
+                      : cartStatus === "added" || inBag
+                      ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-300"
+                      : "bg-[#132A4F] border-[#FF5A1F]/40 text-white hover:border-[#FF5A1F]"
+                  }`}
+                  aria-label={inBag ? `Remove ${item.name} from Cart` : `Add ${item.name} to Cart`}
+                >
+                  {renderCartButtonContent()}
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={handleEnquiryClick}
-                className="py-2 px-3 rounded-lg bg-[#132A4F] hover:bg-[#1a3869] text-white border border-[#1E375C] hover:border-[#FF5A1F]/50 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+                className="py-2 px-2.5 rounded-lg bg-[#132A4F] hover:bg-[#1a3869] text-white border border-[#1E375C] hover:border-[#FF5A1F]/50 text-xs font-semibold transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5A1F]"
               >
                 Enquire
               </button>
@@ -244,10 +317,10 @@ export default function PublicationCardFlip({ publication, type = "newspaper" })
               <Link
                 href={detailHref}
                 onClick={(e) => e.stopPropagation()}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-[#FF5A1F] hover:bg-[#E64E15] text-white text-xs font-bold tracking-wide transition-colors shadow-sm"
+                className="flex-1 inline-flex items-center justify-center gap-1 py-2 px-2.5 rounded-lg bg-[#FF5A1F] hover:bg-[#E64E15] text-white text-xs font-bold tracking-wide transition-colors shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white min-w-0"
               >
-                <span>View Details</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                <span className="truncate">View Details</span>
+                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
               </Link>
             </CardFlipFooter>
           </div>
@@ -362,25 +435,30 @@ export default function PublicationCardFlip({ publication, type = "newspaper" })
           </div>
 
           {/* Back Footer Actions: Add to Cart, Enquire, View Details */}
-          <CardFlipFooter className="p-0 pt-3 border-t border-[#1E375C] flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleBagToggle}
-              title={inBag ? "Remove from Media Cart" : "Add to Media Cart"}
-              className={`p-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer flex items-center justify-center shrink-0 ${
-                inBag
-                  ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-400"
-                  : "bg-[#132A4F] border-[#1E375C] text-[#A5B5CD] hover:text-white hover:border-[#FF5A1F]"
-              }`}
-              aria-label={inBag ? "Remove from Media Cart" : "Add to Media Cart"}
-            >
-              {inBag ? <Check className="w-4 h-4 text-emerald-400" /> : <ShoppingBag className="w-4 h-4" />}
-            </button>
+          <CardFlipFooter className="p-0 pt-3 border-t border-[#1E375C] flex items-center gap-1.5 shrink-0">
+            {isEligibleForCart && (
+              <button
+                type="button"
+                onClick={handleBagToggle}
+                disabled={cartStatus === "loading"}
+                title={cartStatus === "error" ? cartError : inBag ? "Remove from Media Cart" : "Add to Cart"}
+                className={`py-2 px-2.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer inline-flex items-center justify-center gap-1 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5A1F] disabled:opacity-60 disabled:cursor-not-allowed ${
+                  cartStatus === "error"
+                    ? "bg-rose-950/60 border-rose-500/50 text-rose-300"
+                    : cartStatus === "added" || inBag
+                    ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-300"
+                    : "bg-[#132A4F] border-[#FF5A1F]/40 text-white hover:border-[#FF5A1F]"
+                }`}
+                aria-label={inBag ? `Remove ${item.name} from Cart` : `Add ${item.name} to Cart`}
+              >
+                {renderCartButtonContent()}
+              </button>
+            )}
 
             <button
               type="button"
               onClick={handleEnquiryClick}
-              className="py-2 px-3 rounded-lg bg-[#132A4F] hover:bg-[#1a3869] text-white border border-[#1E375C] hover:border-[#FF5A1F]/50 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              className="py-2 px-2.5 rounded-lg bg-[#132A4F] hover:bg-[#1a3869] text-white border border-[#1E375C] hover:border-[#FF5A1F]/50 text-xs font-semibold transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5A1F]"
             >
               Enquire
             </button>
@@ -388,10 +466,10 @@ export default function PublicationCardFlip({ publication, type = "newspaper" })
             <Link
               href={detailHref}
               onClick={(e) => e.stopPropagation()}
-              className="flex-1 inline-flex items-center justify-center gap-1 py-2 px-3 rounded-lg bg-[#FF5A1F] hover:bg-[#E64E15] text-white text-xs font-bold tracking-wide transition-colors shadow-sm"
+              className="flex-1 inline-flex items-center justify-center gap-1 py-2 px-2.5 rounded-lg bg-[#FF5A1F] hover:bg-[#E64E15] text-white text-xs font-bold tracking-wide transition-colors shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white min-w-0"
             >
-              <span>View Details</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              <span className="truncate">View Details</span>
+              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
             </Link>
           </CardFlipFooter>
         </CardFlipBack>

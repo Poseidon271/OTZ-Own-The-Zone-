@@ -1020,3 +1020,36 @@ test("17. POST /api/enquiry rejects non-string contact fields with 400 instead o
     assert.equal(res.status, 400, `Expected 400 for malformed field ${JSON.stringify(badField)}`);
   }
 });
+
+test("18. Marketplace cards, ListingDetailDrawer, PublicationCardFlip, CardNav, and BagContext implement Add to Cart states, variant selection, and shared cartCount", () => {
+  const mktCardSrc = fs.readFileSync(path.join(root, "src/components/marketplace/MarketplaceCard.jsx"), "utf8");
+  const drawerSrc = fs.readFileSync(path.join(root, "src/components/marketplace/ListingDetailDrawer.jsx"), "utf8");
+  const flipCardSrc = fs.readFileSync(path.join(root, "src/components/marketplace/PublicationCardFlip.jsx"), "utf8");
+  const cardNavSrc = fs.readFileSync(path.join(root, "src/components/ui/CardNav.jsx"), "utf8");
+  const bagCtxSrc = fs.readFileSync(path.join(root, "src/context/BagContext.js"), "utf8");
+
+  // BagContext.addToBag returns deterministic { success, alreadyInCart, error }
+  assert.ok(bagCtxSrc.includes("alreadyInCart: true"), "addToBag must report alreadyInCart without duplicating");
+  assert.ok(bagCtxSrc.includes("return result;"), "addToBag must return async result");
+
+  // MarketplaceCard: Add to Cart for eligible listings, stopPropagation, loading/success/error, multi-variant drawer handoff
+  assert.ok(mktCardSrc.includes("Add to Cart"), "MarketplaceCard must render Add to Cart");
+  assert.ok(mktCardSrc.includes("Adding..."), "MarketplaceCard must show Adding... loading state");
+  assert.ok(mktCardSrc.includes("Added to Cart"), "MarketplaceCard must show Added to Cart success state");
+  assert.ok(mktCardSrc.includes("hasMultipleVariants"), "MarketplaceCard must require selection for multi-variant listings");
+  assert.ok(mktCardSrc.includes("e.stopPropagation()"), "MarketplaceCard Add to Cart must stopPropagation");
+  assert.ok(mktCardSrc.includes("hasApprovedRates ?"), "MarketplaceCard must gate Add to Cart on eligible listings");
+
+  // ListingDetailDrawer: variant-specific Add to Cart per rateCardItems row
+  assert.ok(drawerSrc.includes("handleAddVariantToCart"), "ListingDetailDrawer must support variant-specific Add to Cart");
+  assert.ok(drawerSrc.includes("isInBag(listing.id, rate.option)"), "ListingDetailDrawer must track each variant independently");
+
+  // PublicationCardFlip (Newspapers & Magazines): Add to Cart + loading/success/error + eligibility check
+  assert.ok(flipCardSrc.includes("Add to Cart"), "PublicationCardFlip must render Add to Cart");
+  assert.ok(flipCardSrc.includes("Adding..."), "PublicationCardFlip must show Adding... state");
+  assert.ok(flipCardSrc.includes("Added to Cart"), "PublicationCardFlip must show Added to Cart state");
+  assert.ok(flipCardSrc.includes("isEligibleForCart"), "PublicationCardFlip must check cart eligibility");
+
+  // CardNav navbar cart badge uses shared cartCount from useBag()
+  assert.ok(cardNavSrc.includes("const { cartCount } = useBag()"), "CardNav must read cartCount from useBag");
+});

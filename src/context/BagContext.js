@@ -197,10 +197,12 @@ export function BagProvider({ children }) {
       const nextPromise = mutationQueueRef.current
         .catch(() => {})
         .then(async () => {
-          if (!isStillActiveUser(expectedUserId)) return;
+          if (!isStillActiveUser(expectedUserId)) {
+            return { success: false, error: "Session changed." };
+          }
           setIsSyncing(true);
           try {
-            await taskFn();
+            return await taskFn();
           } finally {
             if (isStillActiveUser(expectedUserId)) {
               setIsSyncing(false);
@@ -361,7 +363,9 @@ export function BagProvider({ children }) {
 
   const addToBag = useCallback(
     async (item, targetDuration) => {
-      if (!item?.id) return;
+      if (!item?.id) {
+        return { success: false, error: "Invalid listing item." };
+      }
       const cartItem = normalizeCartItem(item, targetDuration);
       const publicationName = cartItem.name;
 
@@ -372,22 +376,24 @@ export function BagProvider({ children }) {
         );
         if (alreadyExists) {
           showToast(`${publicationName} is already in your cart`, "info");
-          return;
+          return { success: true, alreadyInCart: true };
         }
         if (prevBag.length >= MAX_CART_ITEMS) {
-          showToast(`Cart cannot exceed ${MAX_CART_ITEMS} items.`, "info");
-          return;
+          const msg = `Cart cannot exceed ${MAX_CART_ITEMS} items.`;
+          showToast(msg, "info");
+          return { success: false, error: msg };
         }
         const next = [...prevBag, cartItem];
         replaceBagState(next);
         writeGuestCartToStorage(next);
         showToast(`Added ${publicationName} to cart`, "success");
-        return;
+        return { success: true, alreadyInCart: false };
       }
 
       const expectedUserId = authUserId;
-      await enqueueAuthTask(expectedUserId, async () => {
+      return enqueueAuthTask(expectedUserId, async () => {
         let uncertainFailure = false;
+        let result = { success: false, error: "Unable to save item to cart." };
         try {
           const res = await fetch("/api/cart", {
             method: "POST",
@@ -401,28 +407,37 @@ export function BagProvider({ children }) {
             }),
           });
           const data = await res.json().catch(() => ({}));
-          if (!isStillActiveUser(expectedUserId)) return;
+          if (!isStillActiveUser(expectedUserId)) {
+            return { success: false, error: "Session changed." };
+          }
 
           if (res.ok && Array.isArray(data.items)) {
             replaceBagState(data.items);
+            const alreadyInCart = data.addedCount === 0;
             showToast(
-              data.addedCount === 0
+              alreadyInCart
                 ? `${publicationName} is already in your cart`
                 : `Added ${publicationName} to cart`,
-              data.addedCount === 0 ? "info" : "success"
+              alreadyInCart ? "info" : "success"
             );
+            result = { success: true, alreadyInCart };
           } else {
             if (res.status >= 500) uncertainFailure = true;
-            showToast(data.error || "Unable to save item to cart.", "info");
+            const errMsg = data.error || "Unable to save item to cart.";
+            showToast(errMsg, "info");
+            result = { success: false, error: errMsg };
           }
         } catch {
           uncertainFailure = true;
-          showToast("Network error saving item to cart.", "info");
+          const errMsg = "Network error saving item to cart.";
+          showToast(errMsg, "info");
+          result = { success: false, error: errMsg };
         }
 
         if (uncertainFailure && isStillActiveUser(expectedUserId)) {
           await reconcileServerCart(expectedUserId);
         }
+        return result;
       });
     },
     [isAuthenticatedUuidUser, authUserId, enqueueAuthTask, isStillActiveUser, reconcileServerCart, replaceBagState, showToast]

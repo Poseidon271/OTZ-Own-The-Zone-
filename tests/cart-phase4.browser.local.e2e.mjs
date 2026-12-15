@@ -281,18 +281,32 @@ async function main() {
       }
     });
 
-    // TEST 1: Guest Cart on /marketplace + Reload Persistence
-    console.log("Browser Test 1: Guest cart Add to Bag + reload persistence on /marketplace");
+    // TEST 1: Guest Cart on /marketplace using real "Add to Cart" button + Navbar badge + reload persistence
+    console.log("Browser Test 1: Guest cart Add to Cart + Navbar count + reload persistence on /marketplace");
     await cdp.navigate(`${BASE_URL}/marketplace`);
     const addBtnClicked = await cdp.waitFor(`
       (() => {
-        const target = document.querySelector('button[aria-label="Save to shortlist"]');
+        const btns = Array.from(document.querySelectorAll("button"));
+        const target = btns.find((b) => /^\\s*Add to Cart\\s*$/i.test(b.textContent || ""));
         if (!target) return false;
         target.click();
         return true;
       })()
-    `, 15000, "Save to shortlist / Add to Bag button on /marketplace");
+    `, 15000, "Add to Cart button on /marketplace");
     assert.equal(addBtnClicked, true);
+
+    // If multi-variant listing opened ListingDetailDrawer, click the first variant's "Add to Cart" button inside the drawer
+    await new Promise((r) => setTimeout(r, 300));
+    await cdp.eval(`
+      (() => {
+        const drawer = document.querySelector('[class*="fixed inset-0"][class*="z-[70]"]');
+        if (drawer) {
+          const btns = Array.from(drawer.querySelectorAll("button"));
+          const variantAdd = btns.find((b) => /^\\s*Add to Cart\\s*$/i.test(b.textContent || ""));
+          if (variantAdd) variantAdd.click();
+        }
+      })()
+    `);
 
     await cdp.waitFor(`
       (() => {
@@ -302,6 +316,15 @@ async function main() {
         return Array.isArray(arr) && arr.length === 1;
       })()
     `, 8000, "otz_guest_cart persisted with 1 item");
+
+    // Verify Navbar cart count badge shows "1"
+    const navBadge1 = await cdp.waitFor(`
+      (() => {
+        const btn = document.querySelector('button[aria-label="View Media Cart"]');
+        return btn ? (btn.textContent || "").trim() : "";
+      })()
+    `, 5000, "Navbar cart count badge = 1");
+    assert.equal(navBadge1, "1");
 
     await cdp.reload();
     const guestCountAfterReload = await cdp.waitFor(`
