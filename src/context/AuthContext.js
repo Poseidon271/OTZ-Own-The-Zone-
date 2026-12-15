@@ -423,6 +423,9 @@ export function AuthProvider({ children }) {
       if (typeof window !== "undefined") {
         localStorage.removeItem("otz_user");
         localStorage.removeItem("otz_token");
+        localStorage.removeItem("otz_guest_cart");
+        localStorage.removeItem("otz_bag");
+        localStorage.removeItem("otz_media_cart");
       }
       showToast("Logged out successfully.", "info");
 

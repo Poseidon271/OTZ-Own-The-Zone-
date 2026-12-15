@@ -1,0 +1,1022 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { register } from "node:module";
+
+const root = process.cwd();
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const loaderHookSource = `
+const root = ${JSON.stringify(root)};
+const path = await import("node:path");
+const { pathToFileURL } = await import("node:url");
+
+export async function resolve(specifier, context, nextResolve) {
+  if (specifier === "server-only") {
+    return { shortCircuit: true, url: "data:text/javascript,export default {};" };
+  }
+  if (specifier === "next/server") {
+    return { shortCircuit: true, url: "mock:nextServer" };
+  }
+  if (specifier.startsWith("@/")) {
+    let target = path.join(root, "src", specifier.slice(2));
+    if (!target.endsWith(".js") && !target.endsWith(".mjs")) target += ".js";
+    specifier = pathToFileURL(target).href;
+  }
+  if (specifier.endsWith("/supabaseServer.js") || specifier.endsWith("/supabaseServer")) {
+    return { shortCircuit: true, url: "mock:supabaseServer" };
+  }
+  if (specifier.endsWith("/serverAuth.js") || specifier.endsWith("/serverAuth")) {
+    return { shortCircuit: true, url: "mock:serverAuth" };
+  }
+  if (specifier.endsWith("/rateLimit.js") || specifier.endsWith("/rateLimit")) {
+    return { shortCircuit: true, url: "mock:rateLimit" };
+  }
+  if (specifier.endsWith("/listingsRepository.js") || specifier.endsWith("/listingsRepository")) {
+    return { shortCircuit: true, url: "mock:listingsRepository" };
+  }
+  if (specifier.endsWith("/db.js") || specifier.endsWith("/lib/db")) {
+    return { shortCircuit: true, url: "mock:db" };
+  }
+  return nextResolve(specifier, context);
+}
+
+export async function load(url, context, nextLoad) {
+  if (url === "mock:nextServer") {
+    return {
+      shortCircuit: true,
+      format: "module",
+      source: \`
+        export const NextResponse = {
+          json(body, init = {}) {
+            return {
+              status: init.status || 200,
+              headers: new Map(),
+              async json() { return body; },
+            };
+          },
+        };
+      \`,
+    };
+  }
+  if (url === "mock:supabaseServer") {
+    return {
+      shortCircuit: true,
+      format: "module",
+      source: \`
+        export const isServerSupabaseConfigured = () => globalThis.__MOCK_SB_CONFIGURED__ ?? true;
+        export const getSupabaseServer = () => globalThis.__MOCK_CART_SUPABASE__;
+      \`,
+    };
+  }
+  if (url === "mock:serverAuth") {
+    return {
+      shortCircuit: true,
+      format: "module",
+      source: \`
+        export const enforceCsrf = (req) => globalThis.__MOCK_CSRF__(req);
+        export const getSessionUser = async (req) => globalThis.__MOCK_SESSION_USER__(req);
+        export const isAccountRestricted = (u, p) => Boolean(u?.restricted || p?.metadata?.account_state === "suspended");
+        export const isAdminOrOps = (u) => Boolean(u && (u.role === "admin" || u.role === "ops"));
+      \`,
+    };
+  }
+  if (url === "mock:rateLimit") {
+    return {
+      shortCircuit: true,
+      format: "module",
+      source: \`
+        export const enforceRateLimit = (req, opts) =>
+          globalThis.__MOCK_RATE_LIMIT__ ? globalThis.__MOCK_RATE_LIMIT__(req, opts) : null;
+      \`,
+    };
+  }
+  if (url === "mock:listingsRepository") {
+    return {
+      shortCircuit: true,
+      format: "module",
+      source: \`
+        export class ListingsUnavailableError extends Error {}
+        export const getHostListingIds = async (user) => globalThis.__MOCK_HOST_LISTING_IDS__(user);
+        export const getListingSummaryForEnquiry = async (id) => globalThis.__MOCK_LISTING_SUMMARY__(id);
+      \`,
+    };
+  }
+  if (url === "mock:db") {
+    return {
+      shortCircuit: true,
+      format: "module",
+      source: \`
+        export const db = {
+          get: (t, pred) => globalThis.__MOCK_FILEDB__?.get(t, pred) ?? [],
+          find: (t, col, val) => globalThis.__MOCK_FILEDB__?.find(t, col, val) ?? null,
+          insert: (_t, row) => ({ id: "enq-local-1", ...row }),
+        };
+      \`,
+    };
+  }
+  return nextLoad(url, context);
+}
+`;
+
+register(`data:text/javascript,${encodeURIComponent(loaderHookSource)}`);
+
+const USER_A = "11111111-1111-4111-8111-111111111111";
+const USER_B = "22222222-2222-4222-8222-222222222222";
+
+const cartRows = [];
+const enquiryRows = [];
+let savedListingsTouched = false;
+let forceDbError = false;
+let simulateConcurrentPatchDelete = false;
+let currentMockUser = { id: USER_A, role: "brand", restricted: false };
+let mockCsrfError = null;
+const mockListingSummaries = {
+  "AD-001": { id: "AD-001", title: "Published Billboard", state: "published" },
+  "lst-123": { id: "lst-123", title: "Published Digital Screen", state: "published" },
+  "AD-DRAFT": { id: "AD-DRAFT", title: "Draft Billboard", state: "submitted" },
+};
+function getMockListingSummary(id) {
+  return mockListingSummaries[id] || null;
+}
+const mockHostListingMap = {
+  "host-1": ["AD-001", "lst-host-1"],
+  "host-2": ["AD-0010", "AD-002"],
+};
+globalThis.__MOCK_HOST_LISTING_IDS__ = async (user) => mockHostListingMap[user?.id] || [];
+globalThis.__MOCK_LISTING_SUMMARY__ = getMockListingSummary;
+globalThis.__MOCK_SB_CONFIGURED__ = true;
+globalThis.__MOCK_RATE_LIMIT__ = null;
+
+function makeMockSupabase() {
+  return {
+    from(table) {
+      if (table === "saved_listings") {
+        savedListingsTouched = true;
+        throw new Error("saved_listings must never be accessed by /api/cart");
+      }
+      if (table === "enquiries") {
+        const enqState = { filters: [], orExpr: null, rangeFrom: 0, rangeTo: 499, limitVal: 500 };
+        const applyEnqFilters = (rows) => {
+          let filtered = [...rows];
+          for (const f of enqState.filters) {
+            if (f.op === "eq") {
+              filtered = filtered.filter((r) => r[f.col] === f.val);
+            } else if (f.op === "in") {
+              filtered = filtered.filter((r) => f.vals.includes(r[f.col]));
+            }
+          }
+          if (enqState.orExpr) {
+            const clauses = enqState.orExpr.split(",").map((c) => c.trim());
+            filtered = filtered.filter((r) =>
+              clauses.some((clause) => {
+                const eqIdx = clause.indexOf(".eq.");
+                if (eqIdx === -1) return false;
+                const col = clause.slice(0, eqIdx);
+                const val = clause.slice(eqIdx + 4);
+                return String(r[col] ?? "").toLowerCase() === val.toLowerCase();
+              })
+            );
+          }
+          return filtered.slice(enqState.rangeFrom, Math.min(enqState.rangeTo + 1, enqState.rangeFrom + enqState.limitVal));
+        };
+        const enqBuilder = {
+          select() { return enqBuilder; },
+          eq(col, val) { enqState.filters.push({ op: "eq", col, val }); return enqBuilder; },
+          in(col, vals) { enqState.filters.push({ op: "in", col, vals }); return enqBuilder; },
+          or(expr) { enqState.orExpr = expr; return enqBuilder; },
+          order() { return enqBuilder; },
+          limit(n) { enqState.limitVal = n; enqState.rangeFrom = 0; enqState.rangeTo = n - 1; return enqBuilder; },
+          range(from, to) { enqState.rangeFrom = from; enqState.rangeTo = to; return enqBuilder; },
+          insert(rows) {
+            return {
+              select() {
+                if (forceDbError) {
+                  return Promise.resolve({ data: null, error: { message: "Simulated DB failure" } });
+                }
+                const inserted = rows.map((r) => ({
+                  id: crypto.randomUUID(),
+                  created_at: new Date().toISOString(),
+                  ...r,
+                }));
+                enquiryRows.push(...inserted);
+                return Promise.resolve({ data: inserted, error: null });
+              },
+            };
+          },
+          then(resolve) {
+            if (forceDbError) {
+              return resolve({ data: null, error: { message: "Simulated DB failure" } });
+            }
+            return resolve({ data: applyEnqFilters(enquiryRows), error: null });
+          },
+        };
+        return enqBuilder;
+      }
+      if (table !== "cart_items") {
+        throw new Error(`Unexpected table: ${table}`);
+      }
+      const state = { filters: [], op: "select", updatePayload: null, upsertInserted: null };
+      const applyFilters = (rows) =>
+        rows.filter((r) => state.filters.every((f) => r[f.col] === f.val));
+
+      const builder = {
+        select() {
+          if (state.op === "upsert") {
+            return Promise.resolve({ data: state.upsertInserted, error: null });
+          }
+          if (state.op === "update") {
+            if (simulateConcurrentPatchDelete) {
+              return Promise.resolve({ data: [], error: null });
+            }
+            const matched = applyFilters(cartRows);
+            for (const r of matched) {
+              Object.assign(r, state.updatePayload, { updated_at: new Date().toISOString() });
+            }
+            return Promise.resolve({ data: matched.map((r) => ({ id: r.id })), error: null });
+          }
+          return builder;
+        },
+        eq(col, val) {
+          state.filters.push({ col, val });
+          return builder;
+        },
+        order() {
+          return builder;
+        },
+        limit(n) {
+          const matched = applyFilters(cartRows).slice(0, n);
+          return Promise.resolve({ data: matched, error: null });
+        },
+        upsert(rows, opts = {}) {
+          state.op = "upsert";
+          const inserted = [];
+          for (const row of rows) {
+            const exists = cartRows.find(
+              (r) =>
+                r.user_id === row.user_id &&
+                r.listing_id === row.listing_id &&
+                r.specs === row.specs
+            );
+            if (exists) {
+              if (!opts.ignoreDuplicates) {
+                Object.assign(exists, row, { updated_at: new Date().toISOString() });
+                inserted.push(exists);
+              }
+            } else {
+              const created = {
+                id: crypto.randomUUID(),
+                created_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+                ...row,
+              };
+              cartRows.push(created);
+              inserted.push(created);
+            }
+          }
+          state.upsertInserted = inserted;
+          return builder;
+        },
+        update(payload) {
+          state.op = "update";
+          state.updatePayload = payload;
+          return builder;
+        },
+        delete() {
+          state.op = "delete";
+          return builder;
+        },
+        then(resolve, reject) {
+          try {
+            if (state.op === "select") {
+              resolve({ data: applyFilters(cartRows), error: null });
+            } else if (state.op === "update") {
+              const matched = applyFilters(cartRows);
+              for (const r of matched) {
+                Object.assign(r, state.updatePayload, { updated_at: new Date().toISOString() });
+              }
+              resolve({ data: matched, error: null });
+            } else if (state.op === "delete") {
+              for (let i = cartRows.length - 1; i >= 0; i--) {
+                if (state.filters.every((f) => cartRows[i][f.col] === f.val)) {
+                  cartRows.splice(i, 1);
+                }
+              }
+              resolve({ error: null });
+            }
+          } catch (e) {
+            reject(e);
+          }
+        },
+      };
+      return builder;
+    },
+  };
+}
+
+globalThis.__MOCK_CART_SUPABASE__ = makeMockSupabase();
+globalThis.__MOCK_CSRF__ = () => mockCsrfError;
+globalThis.__MOCK_SESSION_USER__ = async () => currentMockUser;
+
+const { GET, POST, PATCH, DELETE } = await import("../src/app/api/cart/route.js");
+const { GET: GET_ENQUIRY, POST: POST_ENQUIRY } = await import("../src/app/api/enquiry/route.js");
+
+function makeReq(url, method = "GET", body = undefined) {
+  const raw = body === undefined ? "" : typeof body === "string" ? body : JSON.stringify(body);
+  return new Request(url, {
+    method,
+    headers: {
+      "content-type": "application/json",
+      "content-length": String(Buffer.byteLength(raw, "utf8")),
+    },
+    ...(method !== "GET" ? { body: raw } : {}),
+  });
+}
+
+test("1. /api/cart enforces authentication, CSRF, restricted accounts, and never touches saved_listings", async () => {
+  cartRows.length = 0;
+  savedListingsTouched = false;
+
+  currentMockUser = null;
+  const unauthRes = await GET(makeReq("http://localhost:3000/api/cart"));
+  assert.equal(unauthRes.status, 401);
+
+  currentMockUser = { id: USER_A, role: "brand", restricted: true };
+  const restrictedRes = await GET(makeReq("http://localhost:3000/api/cart"));
+  assert.equal(restrictedRes.status, 403);
+
+  currentMockUser = { id: USER_A, role: "brand", restricted: false };
+  mockCsrfError = { status: 403, async json() { return { error: "CSRF" }; } };
+  const csrfRes = await POST(makeReq("http://localhost:3000/api/cart", "POST", { listing_id: "np-1" }));
+  assert.equal(csrfRes.status, 403);
+  mockCsrfError = null;
+  assert.equal(savedListingsTouched, false);
+});
+
+test("2. /api/cart supports np-*, AD-*, lst-* IDs, ignores client user_id, and preserves server selections on duplicate POST", async () => {
+  cartRows.length = 0;
+  currentMockUser = { id: USER_A, role: "brand", restricted: false };
+
+  // Client attempts to spoof user_id = USER_B -> must be ignored
+  const add1 = await POST(
+    makeReq("http://localhost:3000/api/cart", "POST", {
+      user_id: USER_B,
+      listing_id: "news-times-of-india",
+      specs: "Front Page",
+      duration: 3,
+      listing_data: { title: "Times of India", price: 150000, image: "https://cdn.example.com/toi.jpg" },
+    })
+  );
+  assert.equal(add1.status, 200);
+  const body1 = await add1.json();
+  assert.equal(body1.addedCount, 1);
+  assert.equal(body1.items.length, 1);
+  assert.equal(body1.items[0].id, "news-times-of-india");
+  assert.equal(body1.items[0].duration, 3);
+  assert.ok(UUID_REGEX.test(body1.items[0].cart_item_id));
+  assert.equal(cartRows[0].user_id, USER_A);
+
+  // Duplicate POST with duration=1 must preserve existing server duration=3
+  const dup = await POST(
+    makeReq("http://localhost:3000/api/cart", "POST", {
+      listing_id: "news-times-of-india",
+      specs: "Front Page",
+      duration: 1,
+    })
+  );
+  assert.equal(dup.status, 200);
+  const dupBody = await dup.json();
+  assert.equal(dupBody.addedCount, 0);
+  assert.equal(dupBody.items[0].duration, 3);
+});
+
+test("3. Multiple placement variants of the same listing are independently editable and removable", async () => {
+  cartRows.length = 0;
+  currentMockUser = { id: USER_A, role: "brand", restricted: false };
+
+  await POST(
+    makeReq("http://localhost:3000/api/cart", "POST", {
+      items: [
+        { listing_id: "AD-001", specs: "Full Page", duration: 1 },
+        { listing_id: "AD-001", specs: "Half Page", duration: 2 },
+      ],
+    })
+  );
+
+  // Ambiguous PATCH without specs when 2 variants exist -> 400
+  const ambigPatch = await PATCH(
+    makeReq("http://localhost:3000/api/cart", "PATCH", {
+      listing_id: "AD-001",
+      duration: 5,
+    })
+  );
+  assert.equal(ambigPatch.status, 400);
+
+  // Targeted PATCH with specs -> updates only Half Page
+  const okPatch = await PATCH(
+    makeReq("http://localhost:3000/api/cart", "PATCH", {
+      listing_id: "AD-001",
+      specs: "Half Page",
+      duration: 6,
+    })
+  );
+  assert.equal(okPatch.status, 200);
+  const patched = (await okPatch.json()).items;
+  assert.equal(patched.find((i) => i.specs === "Full Page").duration, 1);
+  assert.equal(patched.find((i) => i.specs === "Half Page").duration, 6);
+
+  // Targeted DELETE with specs -> removes only Full Page
+  const delRes = await DELETE(
+    makeReq("http://localhost:3000/api/cart?listing_id=AD-001&specs=Full%20Page", "DELETE")
+  );
+  assert.equal(delRes.status, 200);
+  const remaining = (await delRes.json()).items;
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].specs, "Half Page");
+});
+
+test("4. Cross-user isolation: User B cannot read, update, or delete User A's cart items", async () => {
+  cartRows.length = 0;
+  currentMockUser = { id: USER_A, role: "brand", restricted: false };
+  const addA = await POST(
+    makeReq("http://localhost:3000/api/cart", "POST", {
+      listing_id: "lst-123",
+      specs: "Digital Billboard",
+      duration: 2,
+    })
+  );
+  const rowAId = (await addA.json()).items[0].cart_item_id;
+
+  currentMockUser = { id: USER_B, role: "brand", restricted: false };
+  const getB = await (await GET(makeReq("http://localhost:3000/api/cart"))).json();
+  assert.equal(getB.items.length, 0);
+
+  const patchB = await PATCH(
+    makeReq("http://localhost:3000/api/cart", "PATCH", { id: rowAId, duration: 4 })
+  );
+  assert.equal(patchB.status, 404);
+
+  await DELETE(makeReq(`http://localhost:3000/api/cart?id=${rowAId}`, "DELETE"));
+  assert.equal(cartRows.length, 1);
+  assert.equal(cartRows[0].user_id, USER_A);
+});
+
+test("5. Validation rejects malformed JSON, object-coerced IDs, non-positive durations, >50 bulk, and >200 total", async () => {
+  cartRows.length = 0;
+  currentMockUser = { id: USER_A, role: "brand", restricted: false };
+
+  assert.equal((await POST(makeReq("http://localhost:3000/api/cart", "POST", "{bad-json"))).status, 400);
+  assert.equal(
+    (await POST(makeReq("http://localhost:3000/api/cart", "POST", { listing_id: { bad: true } }))).status,
+    400
+  );
+  assert.equal(
+    (await POST(makeReq("http://localhost:3000/api/cart", "POST", { listing_id: "mag-1", duration: 0 }))).status,
+    400
+  );
+
+  // >50 bulk rejected
+  const over50 = Array.from({ length: 51 }, (_, i) => ({
+    listing_id: "mag-india-today",
+    specs: `Print-${i}`,
+  }));
+  assert.equal(
+    (await POST(makeReq("http://localhost:3000/api/cart", "POST", { items: over50 }))).status,
+    400
+  );
+
+  // 200 items allowed in 4 chunks of 50; 201st rejected
+  for (let c = 0; c < 4; c++) {
+    const chunk = Array.from({ length: 50 }, (_, i) => ({
+      listing_id: "mag-india-today",
+      specs: `Print-${c * 50 + i}`,
+    }));
+    assert.equal(
+      (await POST(makeReq("http://localhost:3000/api/cart", "POST", { items: chunk }))).status,
+      200
+    );
+  }
+  assert.equal(
+    (await POST(makeReq("http://localhost:3000/api/cart", "POST", { listing_id: "mag-india-today", specs: "Print-201" }))).status,
+    400
+  );
+});
+
+test("6. BagContext, BagDrawer, and AuthContext implement serialized queue, chunked merge, account isolation, and non-destructive preview", () => {
+  const bagCtxSrc = fs.readFileSync(path.join(root, "src/context/BagContext.js"), "utf8");
+  const drawerSrc = fs.readFileSync(path.join(root, "src/components/BagDrawer.jsx"), "utf8");
+  const authCtxSrc = fs.readFileSync(path.join(root, "src/context/AuthContext.js"), "utf8");
+
+  assert.ok(bagCtxSrc.includes("mutationQueueRef"), "BagContext must serialize mutations via queue");
+  assert.ok(bagCtxSrc.includes("MIGRATION_CHUNK_SIZE = 50"), "BagContext must chunk guest migration at 50");
+  assert.ok(bagCtxSrc.includes("MAX_CART_ITEMS = 200"), "BagContext must enforce 200-item cap");
+  assert.ok(bagCtxSrc.includes("reconcileServerCart"), "BagContext must reconcile on uncertain failures");
+  assert.ok(!bagCtxSrc.includes("/api/saved-listings"), "BagContext must not write active cart to saved_listings");
+
+  assert.ok(!drawerSrc.includes("Quote Requested!"), "BagDrawer must not display fake Quote Requested confirmation");
+  assert.ok(!drawerSrc.includes("clearBag()"), "BagDrawer preview close must not clear cart");
+  assert.ok(drawerSrc.includes("item.cart_item_id ||"), "BagDrawer must key by cart_item_id with composite fallback");
+  assert.ok(drawerSrc.includes("window.print()"), "BagDrawer must preserve print estimate");
+
+  assert.ok(authCtxSrc.includes('localStorage.removeItem("otz_guest_cart")'), "Logout must clear guest cart storage");
+});
+
+test("7. Empty specs identity preserved across GET and duplicate POST without creating duplicates", async () => {
+  cartRows.length = 0;
+  currentMockUser = { id: USER_A, role: "brand", restricted: false };
+
+  // 1. Add item with empty specs
+  const firstPost = await POST(
+    makeReq("http://localhost:3000/api/cart", "POST", {
+      listing_id: "news-times-of-india",
+      specs: "",
+      duration: 2,
+      listing_data: { title: "Times of India", price: 50000 },
+    })
+  );
+  assert.equal(firstPost.status, 200);
+  const firstBody = await firstPost.json();
+  assert.equal(firstBody.addedCount, 1);
+  assert.equal(firstBody.items[0].specs, "");
+  assert.equal(firstBody.items[0].display_specs, "Standard Placement");
+
+  // 2. GET returns canonical empty specs (not "Standard Placement")
+  const getRes = await GET(makeReq("http://localhost:3000/api/cart"));
+  assert.equal(getRes.status, 200);
+  const getBody = await getRes.json();
+  assert.equal(getBody.items.length, 1);
+  assert.equal(getBody.items[0].specs, "");
+  assert.equal(getBody.items[0].display_specs, "Standard Placement");
+
+  // 3. Re-POSTing the fetched item must match (user_id, listing_id, "") and create 0 duplicates
+  const rePost = await POST(
+    makeReq("http://localhost:3000/api/cart", "POST", {
+      items: getBody.items,
+    })
+  );
+  assert.equal(rePost.status, 200);
+  const reBody = await rePost.json();
+  assert.equal(reBody.addedCount, 0);
+  assert.equal(reBody.items.length, 1);
+  assert.equal(cartRows.length, 1);
+});
+
+test("8. /cart enquiry includes duration, calculates spend as price x duration, and /api/enquiry validates static catalogs & ID lists", async () => {
+  const cartPageSrc = fs.readFileSync(path.join(root, "src/app/cart/page.jsx"), "utf8");
+  assert.ok(cartPageSrc.includes("item.price * getItemDuration(item)"), "/cart must calculate spend as price x duration");
+  assert.ok(cartPageSrc.includes("Duration: ${dur}"), "/cart enquiry message must include duration per item");
+  assert.ok(cartPageSrc.includes("if (!res.ok || data?.success === false)") && cartPageSrc.includes("clearBag()"), "/cart must only clear cart after enquiry succeeds");
+  assert.ok(cartPageSrc.includes("Array.from(new Set(bag.map((i) => i.id)))"), "/cart must deduplicate referenced_listing_id");
+
+  enquiryRows.length = 0;
+  forceDbError = false;
+  currentMockUser = { id: USER_A, role: "brand", email: "brand@otz.test", restricted: false };
+
+  // Valid IDs from every supported static catalog family + published operational AD-001
+  const okEnq = await POST_ENQUIRY(
+    makeReq("http://localhost:3000/api/enquiry", "POST", {
+      type: "marketplace_cart",
+      source: "marketplace_cart",
+      referenced_listing_id: "mkt-news-times-of-india, news-times-of-india, mag-india-today, AD-001",
+      listing_title: "4 Print Media Opportunities",
+      message: "1. Times - Duration: 3 Months - Est. Spend: ₹3,00,000",
+      budget_band: "₹3,00,000",
+      timeline: "Immediate",
+      name: "Brand Buyer",
+      email: "brand@otz.test",
+      phone: "9876543210",
+      company: "Brand Co",
+    })
+  );
+  assert.equal(okEnq.status, 200);
+  const okEnqBody = await okEnq.json();
+  assert.equal(okEnqBody.success, true);
+  assert.ok(UUID_REGEX.test(okEnqBody.enquiryId));
+  assert.equal(enquiryRows.length, 1);
+  assert.equal(
+    enquiryRows[0].referenced_listing_id,
+    "mkt-news-times-of-india, news-times-of-india, mag-india-today, AD-001"
+  );
+
+  // Nonexistent IDs with valid static prefixes must be rejected (404) and NOT inserted
+  for (const fakeId of ["np-this-does-not-exist", "news-fake-id", "mag-fake-id", "mkt-fake-id"]) {
+    const beforeCount = enquiryRows.length;
+    const fakeRes = await POST_ENQUIRY(
+      makeReq("http://localhost:3000/api/enquiry", "POST", {
+        type: "marketplace_cart",
+        source: "marketplace_cart",
+        referenced_listing_id: `news-times-of-india, ${fakeId}`,
+        message: "Fake ID test",
+      })
+    );
+    assert.equal(fakeRes.status, 404, `Expected 404 for fake static ID ${fakeId}`);
+    assert.equal(enquiryRows.length, beforeCount, "Must not insert enquiry when any ID is invalid");
+  }
+
+  // Empty tokens, malformed comma lists, and duplicate IDs must be rejected (400)
+  for (const badList of [
+    "news-times-of-india, ",
+    ", mag-india-today",
+    "news-times-of-india,,mag-india-today",
+    "news-times-of-india, news-times-of-india",
+  ]) {
+    const beforeCount = enquiryRows.length;
+    const badRes = await POST_ENQUIRY(
+      makeReq("http://localhost:3000/api/enquiry", "POST", {
+        type: "marketplace_cart",
+        source: "marketplace_cart",
+        referenced_listing_id: badList,
+        message: "Malformed list test",
+      })
+    );
+    assert.equal(badRes.status, 400, `Expected 400 for malformed list: ${badList}`);
+    assert.equal(enquiryRows.length, beforeCount);
+  }
+
+  // >200 enquiry IDs must be rejected (400) without truncation
+  const over200Ids = Array.from({ length: 201 }, (_, i) => `AD-BULK-${i + 1}`).join(", ");
+  const overRes = await POST_ENQUIRY(
+    makeReq("http://localhost:3000/api/enquiry", "POST", {
+      type: "marketplace_cart",
+      source: "marketplace_cart",
+      referenced_listing_id: over200Ids,
+      message: "Over 200 IDs",
+    })
+  );
+  assert.equal(overRes.status, 400);
+
+  // Unpublished operational listing in cart enquiry is rejected (400) and not inserted
+  const beforeDraft = enquiryRows.length;
+  const draftEnq = await POST_ENQUIRY(
+    makeReq("http://localhost:3000/api/enquiry", "POST", {
+      type: "marketplace_cart",
+      source: "marketplace_cart",
+      referenced_listing_id: "news-times-of-india, AD-DRAFT",
+      message: "Draft enquiry",
+    })
+  );
+  assert.equal(draftEnq.status, 400);
+  assert.equal(enquiryRows.length, beforeDraft);
+
+  // Database failure during enquiry insert returns 500 (never false success)
+  forceDbError = true;
+  const dbFailEnq = await POST_ENQUIRY(
+    makeReq("http://localhost:3000/api/enquiry", "POST", {
+      type: "marketplace_cart",
+      source: "marketplace_cart",
+      referenced_listing_id: "news-times-of-india",
+      message: "Fail DB",
+    })
+  );
+  assert.equal(dbFailEnq.status, 500);
+  forceDbError = false;
+});
+
+test("9. /api/cart rejects oversized payloads (>256KB) and malformed DELETE/PATCH UUIDs", async () => {
+  currentMockUser = { id: USER_A, role: "brand", restricted: false };
+  const huge = "x".repeat(270 * 1024);
+  const bigRes = await POST(makeReq("http://localhost:3000/api/cart", "POST", { listing_id: "np-1", specs: huge }));
+  assert.equal(bigRes.status, 413);
+
+  const badDel = await DELETE(makeReq("http://localhost:3000/api/cart?id=not-a-uuid", "DELETE"));
+  assert.equal(badDel.status, 400);
+
+  const badPatch = await PATCH(makeReq("http://localhost:3000/api/cart", "PATCH", { id: "not-a-uuid", duration: 2 }));
+  assert.equal(badPatch.status, 400);
+});
+
+test("10. BagContext uses replaceBagState consistently so bagRef.current never diverges from React state", () => {
+  const bagCtxSrc = fs.readFileSync(path.join(root, "src/context/BagContext.js"), "utf8");
+  const setBagMatches = bagCtxSrc.match(/\bsetBag\s*\(/g) || [];
+  assert.equal(setBagMatches.length, 1, "setBag must only be called inside replaceBagState");
+  assert.ok(bagCtxSrc.includes("replaceBagState([])"), "clearBag/logout/switch must use replaceBagState([])");
+  assert.ok(bagCtxSrc.includes('params.set("all_variants", "true")'), "BagContext removeFromBag without specs must opt into all_variants=true");
+});
+
+test("11. /api/cart rejects oversized/control-char IDs, conflicting bulk duplicates, ambiguous PATCH/DELETE, and supports explicit all_variants=true", async () => {
+  cartRows.length = 0;
+  currentMockUser = { id: USER_A, role: "brand", restricted: false };
+
+  // Oversized (>160) & control-character listing_ids rejected without silent truncation across POST, PATCH, DELETE
+  const longId = "AD-" + "1".repeat(165);
+  assert.equal((await POST(makeReq("http://localhost:3000/api/cart", "POST", { listing_id: longId }))).status, 400);
+  assert.equal((await POST(makeReq("http://localhost:3000/api/cart", "POST", { listing_id: "AD-001\nBAD" }))).status, 400);
+  assert.equal((await PATCH(makeReq("http://localhost:3000/api/cart", "PATCH", { listing_id: longId, specs: "", duration: 2 }))).status, 400);
+  assert.equal((await DELETE(makeReq(`http://localhost:3000/api/cart?listing_id=${encodeURIComponent(longId)}&specs=`, "DELETE"))).status, 400);
+  assert.equal((await DELETE(makeReq(`http://localhost:3000/api/cart?listing_id=${encodeURIComponent("AD-001\u0007")}&specs=`, "DELETE"))).status, 400);
+
+  // Conflicting duplicates in same bulk POST -> 400 without partial insert
+  const conflictBulk = await POST(
+    makeReq("http://localhost:3000/api/cart", "POST", {
+      items: [
+        { listing_id: "news-times-of-india", specs: "Front Page", duration: 2 },
+        { listing_id: "news-times-of-india", specs: "Front Page", duration: 5 },
+      ],
+    })
+  );
+  assert.equal(conflictBulk.status, 400);
+  assert.equal(cartRows.length, 0);
+
+  // Identical duplicates in same bulk POST -> idempotent merge with accurate addedCount = 1
+  const idemBulk = await POST(
+    makeReq("http://localhost:3000/api/cart", "POST", {
+      items: [
+        { listing_id: "news-times-of-india", specs: "Front Page", duration: 2 },
+        { listing_id: "news-times-of-india", specs: "Front Page", duration: 2 },
+      ],
+    })
+  );
+  assert.equal(idemBulk.status, 200);
+  assert.equal((await idemBulk.json()).addedCount, 1);
+
+  // Add second variant of same listing
+  await POST(
+    makeReq("http://localhost:3000/api/cart", "POST", {
+      listing_id: "news-times-of-india",
+      specs: "Back Page",
+      duration: 4,
+    })
+  );
+
+  // DELETE without specs and without all_variants=true -> 400 and leaves both variants untouched
+  const ambigDel = await DELETE(
+    makeReq("http://localhost:3000/api/cart?listing_id=news-times-of-india", "DELETE")
+  );
+  assert.equal(ambigDel.status, 400);
+  assert.equal(cartRows.length, 2);
+
+  // Explicit all_variants=true removes all variants of that listing for current user only
+  cartRows.push({
+    id: crypto.randomUUID(),
+    user_id: USER_B,
+    listing_id: "news-times-of-india",
+    specs: "Front Page",
+    duration: 1,
+    listing_data: {},
+  });
+  const explicitDel = await DELETE(
+    makeReq("http://localhost:3000/api/cart?listing_id=news-times-of-india&all_variants=true", "DELETE")
+  );
+  assert.equal(explicitDel.status, 200);
+  assert.equal((await explicitDel.json()).items.length, 0);
+  assert.equal(cartRows.length, 1);
+  assert.equal(cartRows[0].user_id, USER_B);
+});
+
+test("12. GET /api/enquiry supports exact-token multi-listing host inbox, admin filtering, pagination, and brand isolation", async () => {
+  enquiryRows.length = 0;
+  forceDbError = false;
+
+  enquiryRows.push(
+    {
+      id: "enq-multi-1",
+      type: "marketplace_cart",
+      created_at: "2026-12-15T10:00:00Z",
+      user_id: USER_A,
+      user_email: "brand-a@otz.test",
+      referenced_listing_id: "news-times-of-india, AD-001",
+      listing_title: "2 Media Opportunities",
+      message: "Cart enquiry with AD-001",
+    },
+    {
+      id: "enq-substr-2",
+      type: "listing",
+      created_at: "2026-12-15T09:00:00Z",
+      user_id: USER_B,
+      user_email: "brand-b@otz.test",
+      referenced_listing_id: "AD-0010",
+      listing_title: "AD-0010 Listing",
+      message: "Single enquiry for AD-0010",
+    },
+    {
+      id: "enq-malformed-3",
+      type: "marketplace_cart",
+      created_at: "2026-12-15T08:00:00Z",
+      user_id: USER_B,
+      user_email: "brand-b@otz.test",
+      referenced_listing_id: " , , ",
+      listing_title: "Malformed",
+      message: "Malformed tokens",
+    }
+  );
+
+  // Add >500 filler cart enquiries for another listing to verify pagination does not miss older matching rows
+  for (let i = 0; i < 510; i++) {
+    enquiryRows.push({
+      id: `enq-filler-${i}`,
+      type: "marketplace_cart",
+      created_at: "2026-12-15T07:00:00Z",
+      user_id: USER_B,
+      user_email: "brand-b@otz.test",
+      referenced_listing_id: "AD-999",
+      listing_title: "Filler",
+      message: "Filler",
+    });
+  }
+  enquiryRows.push({
+    id: "enq-page2-host1",
+    type: "marketplace_cart",
+    created_at: "2026-12-15T06:00:00Z",
+    user_id: USER_A,
+    user_email: "brand-a@otz.test",
+    referenced_listing_id: "mag-india-today, lst-host-1",
+    listing_title: "Page 2 Cart Enquiry",
+    message: "Should be found across page boundary",
+  });
+
+  // 1. Host 1 (owns AD-001, lst-host-1) sees multi-listing enq-multi-1 and page-2 enq-page2-host1, NOT AD-0010 or malformed
+  currentMockUser = { id: "host-1", role: "host", email: "host1@otz.test" };
+  const host1Res = await GET_ENQUIRY(makeReq("http://localhost:3000/api/enquiry"));
+  assert.equal(host1Res.status, 200);
+  const host1Ids = (await host1Res.json()).enquiries.map((e) => e.id);
+  assert.deepEqual(host1Ids, ["enq-multi-1", "enq-page2-host1"]);
+
+  // 2. Host 2 (owns AD-0010, AD-002) sees ONLY enq-substr-2, NOT enq-multi-1
+  currentMockUser = { id: "host-2", role: "host", email: "host2@otz.test" };
+  const host2Res = await GET_ENQUIRY(makeReq("http://localhost:3000/api/enquiry"));
+  assert.equal(host2Res.status, 200);
+  const host2Ids = (await host2Res.json()).enquiries.map((e) => e.id);
+  assert.deepEqual(host2Ids, ["enq-substr-2"]);
+
+  // 3. Admin listingId filter finds multi-listing enquiry by exact token without substring match
+  currentMockUser = { id: "admin-1", role: "admin", email: "admin@otz.test" };
+  const adminFilterRes = await GET_ENQUIRY(makeReq("http://localhost:3000/api/enquiry?listingId=AD-001"));
+  assert.equal(adminFilterRes.status, 200);
+  const adminFilterIds = (await adminFilterRes.json()).enquiries.map((e) => e.id);
+  assert.deepEqual(adminFilterIds, ["enq-multi-1"]);
+
+  // 4. Brand A only sees Brand A's enquiries, never Brand B's
+  currentMockUser = { id: USER_A, role: "brand", email: "brand-a@otz.test" };
+  const brandARes = await GET_ENQUIRY(makeReq("http://localhost:3000/api/enquiry"));
+  assert.equal(brandARes.status, 200);
+  const brandAEnq = (await brandARes.json()).enquiries;
+  assert.ok(brandAEnq.every((e) => e.user_email === "brand-a@otz.test"));
+  assert.equal(brandAEnq.some((e) => e.id === "enq-substr-2"), false);
+});
+
+test("13. POST /api/cart enforces streaming byte limit even with misleading Content-Length", async () => {
+  currentMockUser = { id: USER_A, role: "brand", restricted: false };
+  const huge = "x".repeat(270 * 1024);
+  const bodyStr = JSON.stringify({ listing_id: "news-times-of-india", specs: huge });
+  const spoofedReq = new Request("http://localhost:3000/api/cart", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "content-length": "10",
+    },
+    body: bodyStr,
+  });
+  const res = await POST(spoofedReq);
+  assert.equal(res.status, 413);
+});
+
+test("14. POST /api/cart validates listing IDs against trusted static catalogs & published operational listings", async () => {
+  cartRows.length = 0;
+  currentMockUser = { id: USER_A, role: "brand", restricted: false };
+
+  // Valid static catalog entries & published operational listing accepted
+  const okRes = await POST(
+    makeReq("http://localhost:3000/api/cart", "POST", {
+      items: [
+        { listing_id: "news-times-of-india", specs: "Front Page", duration: 1 },
+        { listing_id: "mag-india-today", specs: "Full Page", duration: 2 },
+        { listing_id: "mkt-news-times-of-india", specs: "Jacket", duration: 1 },
+        { listing_id: "AD-001", specs: "Billboard", duration: 1 },
+      ],
+    })
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal((await okRes.json()).addedCount, 4);
+
+  // Fabricated static-prefix & unknown IDs rejected (404) without inserting
+  for (const fakeId of ["np-this-does-not-exist", "news-fake-id", "mag-fake-id", "mkt-fake-id", "AD-UNKNOWN"]) {
+    const before = cartRows.length;
+    const res = await POST(
+      makeReq("http://localhost:3000/api/cart", "POST", { listing_id: fakeId, specs: "Print" })
+    );
+    assert.equal(res.status, 404, `Expected 404 for fabricated ID ${fakeId}`);
+    assert.equal(cartRows.length, before);
+  }
+
+  // Unpublished operational listing rejected (400)
+  const draftRes = await POST(
+    makeReq("http://localhost:3000/api/cart", "POST", { listing_id: "AD-DRAFT", specs: "Print" })
+  );
+  assert.equal(draftRes.status, 400);
+});
+
+test("15. PATCH /api/cart returns 404 if row is concurrently deleted between lookup and update", async () => {
+  cartRows.length = 0;
+  currentMockUser = { id: USER_A, role: "brand", restricted: false };
+
+  const addRes = await POST(
+    makeReq("http://localhost:3000/api/cart", "POST", {
+      listing_id: "news-times-of-india",
+      specs: "Front Page",
+      duration: 1,
+    })
+  );
+  const rowId = (await addRes.json()).items[0].cart_item_id;
+
+  simulateConcurrentPatchDelete = true;
+  try {
+    const patchRes = await PATCH(
+      makeReq("http://localhost:3000/api/cart", "PATCH", { id: rowId, duration: 5 })
+    );
+    assert.equal(patchRes.status, 404);
+  } finally {
+    simulateConcurrentPatchDelete = false;
+  }
+});
+
+test("16. GET /api/enquiry enforces read rate limiting and resolves multi-listing & single-listing FileDb display titles", async () => {
+  // 1. Read rate limit returns 429
+  currentMockUser = { id: "host-1", role: "host", email: "host1@otz.test" };
+  globalThis.__MOCK_RATE_LIMIT__ = function mockRateLimit(_req, opts) {
+    if (opts?.keyPrefix === "enquiry:get") {
+      return new Response(JSON.stringify({ error: "Too many requests" }), { status: 429 });
+    }
+    return null;
+  };
+  const rlRes = await GET_ENQUIRY(makeReq("http://localhost:3000/api/enquiry"));
+  assert.equal(rlRes.status, 429);
+  globalThis.__MOCK_RATE_LIMIT__ = null;
+
+  // 2. FileDb fallback resolves multi-listing and single-listing titles without passing comma-separated IDs to single-ID lookup
+  const lookedUpIds = [];
+  globalThis.__MOCK_SB_CONFIGURED__ = false;
+  globalThis.__MOCK_FILEDB__ = {
+    get: (table, pred) => {
+      if (table !== "enquiries") return [];
+      const rows = [
+        {
+          id: "local-multi-1",
+          type: "marketplace_cart",
+          created_at: "2026-12-15T10:00:00Z",
+          account_id: "acc-1",
+          user_id: USER_A,
+          user_email: "brand-a@otz.test",
+          referenced_listing_id: "news-times-of-india, AD-001",
+          listing_title: null,
+          message: "Multi enquiry",
+        },
+        {
+          id: "local-single-2",
+          type: "listing",
+          created_at: "2026-12-15T09:00:00Z",
+          account_id: "acc-1",
+          user_id: USER_A,
+          user_email: "brand-a@otz.test",
+          referenced_listing_id: "AD-001",
+          listing_title: null,
+          message: "Single enquiry",
+        },
+      ];
+      return pred ? rows.filter(pred) : rows;
+    },
+    find: (table, _col, val) => {
+      if (table === "listings") {
+        lookedUpIds.push(val);
+        if (val === "AD-001") return { id: "AD-001", title: "Published Billboard" };
+      }
+      return null;
+    },
+  };
+
+  try {
+    currentMockUser = { id: "admin-1", role: "admin", email: "admin@otz.test" };
+    const adminLocalRes = await GET_ENQUIRY(makeReq("http://localhost:3000/api/enquiry"));
+    assert.equal(adminLocalRes.status, 200);
+    const list = (await adminLocalRes.json()).enquiries;
+    assert.equal(list.length, 2);
+    assert.equal(list[0].referenced_listing_id, "news-times-of-india, AD-001");
+    assert.ok(list[0].listingTitle.includes("+ 1 more"));
+    assert.equal(list[1].listingTitle, "Published Billboard");
+    assert.ok(!lookedUpIds.includes("news-times-of-india, AD-001"));
+  } finally {
+    globalThis.__MOCK_SB_CONFIGURED__ = true;
+    globalThis.__MOCK_FILEDB__ = null;
+  }
+});
+
+test("17. POST /api/enquiry rejects non-string contact fields with 400 instead of throwing", async () => {
+  currentMockUser = { id: USER_A, role: "brand", email: "brand-a@otz.test" };
+  for (const badField of [
+    { name: { bad: true } },
+    { email: ["brand@otz.test"] },
+    { phone: 9876543210 },
+    { company: { nested: 1 } },
+  ]) {
+    const res = await POST_ENQUIRY(
+      makeReq("http://localhost:3000/api/enquiry", "POST", {
+        type: "listing",
+        referenced_listing_id: "news-times-of-india",
+        message: "Valid message",
+        ...badField,
+      })
+    );
+    assert.equal(res.status, 400, `Expected 400 for malformed field ${JSON.stringify(badField)}`);
+  }
+});

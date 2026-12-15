@@ -9,11 +9,107 @@ import {
   getListingSummaryForEnquiry,
   ListingsUnavailableError,
 } from "@/lib/listingsRepository";
+import { getStaticCatalogListing } from "@/lib/staticCatalogLookup";
 
-const STATIC_CATALOG_ID_REGEX = /^(mkt|news|mag)-/i;
+const ENQUIRY_PAGE_SIZE = 500;
+const ENQUIRY_MAX_SCAN_PAGES = 20; // Bounded scan of up to 10,000 cart enquiry rows per filtered query
+const ENQUIRY_MAX_RESULTS = 500;
 
-function isStaticCatalogListingId(id) {
-  return typeof id === "string" && STATIC_CATALOG_ID_REGEX.test(id.trim());
+function parseReferencedListingIds(value) {
+  if (typeof value !== "string") return [];
+  return value
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function enquiryMatchesListingId(enq, targetListingId) {
+  if (!targetListingId) return true;
+  return parseReferencedListingIds(enq?.referenced_listing_id).includes(targetListingId);
+}
+
+function enquiryMatchesHostListings(enq, hostIdSet, filterListingId) {
+  const tokens = parseReferencedListingIds(enq?.referenced_listing_id);
+  if (tokens.length === 0) return false;
+  if (filterListingId) {
+    return hostIdSet.has(filterListingId) && tokens.includes(filterListingId);
+  }
+  return tokens.some((id) => hostIdSet.has(id));
+}
+
+function mergeSortedEnquiries(primaryRows, secondaryRows) {
+  const byId = new Map();
+  for (const row of [...(primaryRows || []), ...(secondaryRows || [])]) {
+    if (!row) continue;
+    const key = row.id || `${row.created_at || ""}:${row.referenced_listing_id || ""}`;
+    if (!byId.has(key)) {
+      byId.set(key, row);
+    }
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+    .slice(0, ENQUIRY_MAX_RESULTS);
+}
+
+async function resolveEnquiryDisplayTitle(enq, { defaultTitle, resolveSingleTitle }) {
+  if (typeof enq?.listing_title === "string" && enq.listing_title.trim()) {
+    return enq.listing_title.trim();
+  }
+  const ids = parseReferencedListingIds(enq?.referenced_listing_id);
+  if (ids.length === 0) {
+    return defaultTitle;
+  }
+  const firstId = ids[0];
+  const staticEntry = getStaticCatalogListing(firstId);
+  const firstTitle =
+    staticEntry?.title || (await resolveSingleTitle(firstId)) || firstId;
+  if (ids.length === 1) {
+    return firstTitle || defaultTitle;
+  }
+  return firstTitle && firstTitle !== firstId
+    ? `${firstTitle} + ${ids.length - 1} more`
+    : `${ids.length} Media Opportunities`;
+}
+
+function validateOptionalStringField(value, fieldName, maxLen = 200) {
+  if (value === undefined || value === null) {
+    return { value: "" };
+  }
+  if (typeof value !== "string") {
+    return { error: `${fieldName} must be a string.` };
+  }
+  return { value: value.trim().slice(0, maxLen) };
+}
+
+async function fetchMatchingEnquiries(buildBaseQuery, predicate) {
+  const matched = [];
+  for (let page = 0; page < ENQUIRY_MAX_SCAN_PAGES; page++) {
+    const from = page * ENQUIRY_PAGE_SIZE;
+    const to = from + ENQUIRY_PAGE_SIZE - 1;
+    let query = buildBaseQuery();
+    const hasRange = typeof query.range === "function";
+    query = hasRange ? query.range(from, to) : query.limit(ENQUIRY_PAGE_SIZE);
+
+    const { data, error } = await query;
+    if (error) {
+      return { data: null, error };
+    }
+
+    const rows = data || [];
+    for (const row of rows) {
+      if (predicate(row)) {
+        matched.push(row);
+        if (matched.length >= ENQUIRY_MAX_RESULTS) {
+          return { data: matched, error: null };
+        }
+      }
+    }
+
+    if (!hasRange || rows.length < ENQUIRY_PAGE_SIZE) {
+      break;
+    }
+  }
+  return { data: matched, error: null };
 }
 
 function formatSupabaseEnquiry(enq) {
@@ -39,30 +135,60 @@ function formatSupabaseHostEnquiry(enq) {
 
 export async function GET(request) {
   try {
+    const rateLimitError = enforceRateLimit(request, {
+      keyPrefix: "enquiry:get",
+      limit: 60,
+      windowMs: 60 * 1000,
+    });
+    if (rateLimitError) return rateLimitError;
+
     const user = await getSessionUser(request);
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const { searchParams } = new URL(request.url);
-    const listingId = searchParams.get("listingId");
+    const rawListingId = searchParams.get("listingId");
+    const listingId = typeof rawListingId === "string" ? rawListingId.trim() : "";
 
     if (isServerSupabaseConfigured()) {
       const supabase = getSupabaseServer();
 
       // 1. Ops / Admin Console View (all enquiries)
       if (isAdminOrOps(user)) {
-        let query = supabase
-          .from("enquiries")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .limit(500);
+        let sbEnq = null;
+        let sbErr = null;
 
         if (listingId) {
-          query = query.eq("referenced_listing_id", listingId);
+          const [directRes, cartRes] = await Promise.all([
+            supabase
+              .from("enquiries")
+              .select("*")
+              .eq("referenced_listing_id", listingId)
+              .order("created_at", { ascending: false })
+              .limit(ENQUIRY_MAX_RESULTS),
+            fetchMatchingEnquiries(
+              () =>
+                supabase
+                  .from("enquiries")
+                  .select("*")
+                  .eq("type", "marketplace_cart")
+                  .order("created_at", { ascending: false }),
+              (enq) => enquiryMatchesListingId(enq, listingId)
+            ),
+          ]);
+          sbErr = directRes.error || cartRes.error;
+          sbEnq = sbErr ? null : mergeSortedEnquiries(directRes.data, cartRes.data);
+        } else {
+          const res = await supabase
+            .from("enquiries")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .limit(ENQUIRY_MAX_RESULTS);
+          sbEnq = res.data;
+          sbErr = res.error;
         }
 
-        const { data: sbEnq, error: sbErr } = await query;
         if (sbErr) {
           console.error("Supabase GET admin enquiries error:", sbErr.message || sbErr);
           return NextResponse.json({ error: "Failed to load enquiries." }, { status: 500 });
@@ -79,30 +205,45 @@ export async function GET(request) {
         if (hostListingIds.length === 0) {
           return NextResponse.json({ enquiries: [] });
         }
+        const hostIdSet = new Set(hostListingIds);
 
-        let hostQuery = supabase
+        if (listingId && !hostIdSet.has(listingId)) {
+          return NextResponse.json({ enquiries: [] });
+        }
+
+        // Selective DB queries: exact match for single-listing enquiries + bounded scan of cart enquiries only
+        let directQuery = supabase
           .from("enquiries")
           .select("*")
           .order("created_at", { ascending: false })
-          .limit(500);
+          .limit(ENQUIRY_MAX_RESULTS);
 
-        if (listingId) {
-          if (!hostListingIds.includes(listingId)) {
-            return NextResponse.json({ enquiries: [] });
-          }
-          hostQuery = hostQuery.eq("referenced_listing_id", listingId);
-        } else {
-          hostQuery = hostQuery.in("referenced_listing_id", hostListingIds);
-        }
+        directQuery = listingId
+          ? directQuery.eq("referenced_listing_id", listingId)
+          : directQuery.in("referenced_listing_id", hostListingIds);
 
-        const { data: hostEnq, error: hostErr } = await hostQuery;
+        const [directRes, cartRes] = await Promise.all([
+          directQuery,
+          fetchMatchingEnquiries(
+            () =>
+              supabase
+                .from("enquiries")
+                .select("*")
+                .eq("type", "marketplace_cart")
+                .order("created_at", { ascending: false }),
+            (enq) => enquiryMatchesHostListings(enq, hostIdSet, listingId)
+          ),
+        ]);
+
+        const hostErr = directRes.error || cartRes.error;
         if (hostErr) {
           console.error("Supabase GET host enquiries error:", hostErr.message || hostErr);
           return NextResponse.json({ error: "Failed to load enquiries." }, { status: 500 });
         }
 
+        const mergedHostEnq = mergeSortedEnquiries(directRes.data, cartRes.data);
         return NextResponse.json({
-          enquiries: (hostEnq || []).map(formatSupabaseHostEnquiry),
+          enquiries: mergedHostEnq.map(formatSupabaseHostEnquiry),
         });
       }
 
@@ -112,18 +253,31 @@ export async function GET(request) {
         return NextResponse.json({ enquiries: [] });
       }
 
-      let query = supabase
-        .from("enquiries")
-        .select("*")
-        .or(orFilter)
-        .order("created_at", { ascending: false })
-        .limit(500);
-
+      let sbData = null;
+      let sbErr = null;
       if (listingId) {
-        query = query.eq("referenced_listing_id", listingId);
+        const res = await fetchMatchingEnquiries(
+          () =>
+            supabase
+              .from("enquiries")
+              .select("*")
+              .or(orFilter)
+              .order("created_at", { ascending: false }),
+          (enq) => enquiryMatchesListingId(enq, listingId)
+        );
+        sbData = res.data;
+        sbErr = res.error;
+      } else {
+        const res = await supabase
+          .from("enquiries")
+          .select("*")
+          .or(orFilter)
+          .order("created_at", { ascending: false })
+          .limit(ENQUIRY_MAX_RESULTS);
+        sbData = res.data;
+        sbErr = res.error;
       }
 
-      const { data: sbData, error: sbErr } = await query;
       if (sbErr) {
         console.error("Supabase GET user enquiries error:", sbErr.message || sbErr);
         return NextResponse.json({ error: "Failed to load enquiries." }, { status: 500 });
@@ -143,39 +297,47 @@ export async function GET(request) {
 
     // Development-only FileDb fallback
     if (isAdminOrOps(user)) {
-      const localEnquiries = db.get("enquiries") || [];
-      const mapped = localEnquiries.map((enq) => {
-        const enqUser = db.get("users", (u) => u.account_id === enq.account_id)[0] || {};
-        const enqAccount = db.find("accounts", "id", enq.account_id) || {};
-        const listing = enq.referenced_listing_id
-          ? db.find("listings", "id", enq.referenced_listing_id)
-          : null;
+      const localEnquiries = (db.get("enquiries") || []).filter((enq) =>
+        enquiryMatchesListingId(enq, listingId)
+      );
+      const mapped = await Promise.all(
+        localEnquiries.map(async (enq) => {
+          const enqUser = db.get("users", (u) => u.account_id === enq.account_id)[0] || {};
+          const enqAccount = db.find("accounts", "id", enq.account_id) || {};
+          const listingTitle = await resolveEnquiryDisplayTitle(enq, {
+            defaultTitle: "Direct Sourcing Request",
+            resolveSingleTitle: async (singleId) => db.find("listings", "id", singleId)?.title || null,
+          });
 
-        return {
-          ...enq,
-          userName: enq.user_name || enqUser.name,
-          userEmail: enq.user_email || enqUser.email,
-          userPhone: enq.user_phone || enqUser.phone,
-          userCompany: enq.user_company || enqAccount.company,
-          listingTitle: enq.listing_title || (listing ? listing.title : "Direct Sourcing Request"),
-        };
-      });
+          return {
+            ...enq,
+            userName: enq.user_name || enqUser.name,
+            userEmail: enq.user_email || enqUser.email,
+            userPhone: enq.user_phone || enqUser.phone,
+            userCompany: enq.user_company || enqAccount.company,
+            listingTitle,
+          };
+        })
+      );
       return NextResponse.json({ enquiries: mapped });
     }
 
     if (user.role === "host") {
       const hostListingIds = await getHostListingIds(user);
+      const hostIdSet = new Set(hostListingIds);
       const enquiries = db.get("enquiries", (e) =>
-        hostListingIds.includes(String(e.referenced_listing_id || ""))
+        enquiryMatchesHostListings(e, hostIdSet, listingId)
       );
 
       const mappedEnquiries = await Promise.all(
         enquiries.map(async (enq) => {
           const enqUser = db.get("users", (u) => u.account_id === enq.account_id)[0] || {};
           const enqAccount = db.find("accounts", "id", enq.account_id) || {};
-          const listing = enq.referenced_listing_id
-            ? await getListingSummaryForEnquiry(enq.referenced_listing_id)
-            : null;
+          const resolvedTitle = await resolveEnquiryDisplayTitle(enq, {
+            defaultTitle: "Listing",
+            resolveSingleTitle: async (singleId) =>
+              (await getListingSummaryForEnquiry(singleId))?.title || null,
+          });
 
           return {
             id: enq.id,
@@ -184,8 +346,8 @@ export async function GET(request) {
             message: enq.message,
             stage: enq.stage,
             referenced_listing_id: enq.referenced_listing_id || null,
-            listing_title: enq.listing_title || (listing ? listing.title : null),
-            listingTitle: enq.listing_title || (listing ? listing.title : "Listing"),
+            listing_title: enq.listing_title || resolvedTitle,
+            listingTitle: resolvedTitle,
             brandName: enq.user_name || enqUser.name,
             brandCompany: enq.user_company || enqAccount.company,
             brandEmail: enq.user_email || enqUser.email,
@@ -201,19 +363,22 @@ export async function GET(request) {
       db.get(
         "enquiries",
         (e) =>
-          e.account_id === user.account_id ||
-          e.user_id === user.id ||
-          e.user_email === user.email
+          (e.account_id === user.account_id ||
+            e.user_id === user.id ||
+            e.user_email === user.email) &&
+          enquiryMatchesListingId(e, listingId)
       ) || [];
 
     const userEnquiries = await Promise.all(
       localEnquiries.map(async (enq) => {
-        const listing = enq.referenced_listing_id
-          ? await getListingSummaryForEnquiry(enq.referenced_listing_id)
-          : null;
+        const listingTitle = await resolveEnquiryDisplayTitle(enq, {
+          defaultTitle: "Direct Service Request",
+          resolveSingleTitle: async (singleId) =>
+            (await getListingSummaryForEnquiry(singleId))?.title || null,
+        });
         return {
           ...enq,
-          listingTitle: enq.listing_title || (listing ? listing.title : "Direct Service Request"),
+          listingTitle,
         };
       })
     );
@@ -241,7 +406,16 @@ export async function POST(request) {
     if (rateLimitError) return rateLimitError;
 
     const user = await getSessionUser(request);
-    const body = await request.json();
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ error: "Request body must be a JSON object." }, { status: 400 });
+    }
+
     const {
       type = "listing",
       source,
@@ -257,67 +431,167 @@ export async function POST(request) {
       company,
     } = body;
 
-    if (!message || !String(message).trim()) {
+    if (typeof message !== "string" || !message.trim()) {
       return NextResponse.json(
         { error: "Enquiry details/message is required" },
         { status: 400 }
       );
     }
 
-    const cleanListingId =
-      referenced_listing_id !== undefined &&
-      referenced_listing_id !== null &&
-      String(referenced_listing_id).trim() !== ""
-        ? String(referenced_listing_id).trim()
-        : null;
-
-    let resolvedListingTitle =
-      typeof listing_title === "string" && listing_title.trim() ? listing_title.trim() : null;
-
-    if (cleanListingId && !isStaticCatalogListingId(cleanListingId)) {
-      const listingSummary = await getListingSummaryForEnquiry(cleanListingId);
-      if (!listingSummary) {
-        return NextResponse.json(
-          { error: "Referenced listing was not found." },
-          { status: 404 }
-        );
+    const fieldChecks = [
+      ["name", name, 120],
+      ["email", email, 200],
+      ["phone", phone, 60],
+      ["company", company, 160],
+      ["listing_title", listing_title, 240],
+      ["budget_band", budget_band, 120],
+      ["timeline", timeline, 120],
+      ["sponsorship_tier", sponsorship_tier, 120],
+      ["type", type, 80],
+      ["source", source, 80],
+    ];
+    const validatedFields = {};
+    for (const [fieldName, rawVal, maxLen] of fieldChecks) {
+      const check = validateOptionalStringField(rawVal, fieldName, maxLen);
+      if (check.error) {
+        return NextResponse.json({ error: check.error }, { status: 400 });
       }
-      if (listingSummary.state !== "published") {
-        return NextResponse.json(
-          { error: "Referenced listing is not available for enquiries." },
-          { status: 400 }
-        );
-      }
-      // Authoritative title from database; never trust client title for operational listings
-      resolvedListingTitle = listingSummary.title || resolvedListingTitle;
+      validatedFields[fieldName] = check.value;
     }
 
-    const userName = (name || user?.name || "Client").trim();
-    const userEmail = (email || user?.email || "").trim().toLowerCase();
-    const userPhone = (phone || user?.phone || "").trim();
-    const userCompany = (company || user?.company || "Personal Account").trim();
+    if (
+      referenced_listing_id !== undefined &&
+      referenced_listing_id !== null &&
+      typeof referenced_listing_id !== "string"
+    ) {
+      return NextResponse.json(
+        { error: "referenced_listing_id must be a string." },
+        { status: 400 }
+      );
+    }
+    const rawRef = typeof referenced_listing_id === "string" ? referenced_listing_id : "";
+    const resolvedType = validatedFields.type || "listing";
+    const resolvedSource = validatedFields.source || "marketplace";
+    const isCartEnquiry =
+      resolvedType === "marketplace_cart" || resolvedSource === "marketplace_cart";
+
+    let cleanListingId = null;
+    let resolvedListingTitle = validatedFields.listing_title || null;
+
+    if (rawRef.trim() !== "") {
+      if (isCartEnquiry) {
+        const parts = rawRef.split(",");
+        const listingIds = [];
+        const seenIds = new Set();
+
+        for (const part of parts) {
+          const trimmed = part.trim();
+          if (!trimmed) {
+            return NextResponse.json(
+              { error: "referenced_listing_id contains empty or malformed entries." },
+              { status: 400 }
+            );
+          }
+          if (seenIds.has(trimmed)) {
+            return NextResponse.json(
+              { error: "referenced_listing_id contains duplicate listing IDs." },
+              { status: 400 }
+            );
+          }
+          seenIds.add(trimmed);
+          listingIds.push(trimmed);
+        }
+
+        if (listingIds.length > 200) {
+          return NextResponse.json(
+            { error: "Cart enquiry cannot reference more than 200 listings." },
+            { status: 400 }
+          );
+        }
+
+        for (const singleId of listingIds) {
+          const staticEntry = getStaticCatalogListing(singleId);
+          if (staticEntry) {
+            continue;
+          }
+          const listingSummary = await getListingSummaryForEnquiry(singleId);
+          if (!listingSummary) {
+            return NextResponse.json(
+              { error: `Referenced listing was not found: ${singleId}` },
+              { status: 404 }
+            );
+          }
+          if (listingSummary.state !== "published") {
+            return NextResponse.json(
+              { error: `Referenced listing is not available for enquiries: ${singleId}` },
+              { status: 400 }
+            );
+          }
+        }
+
+        cleanListingId = listingIds.join(", ");
+      } else {
+        cleanListingId = rawRef.trim();
+        const staticEntry = getStaticCatalogListing(cleanListingId);
+        if (staticEntry) {
+          resolvedListingTitle = staticEntry.title || resolvedListingTitle;
+        } else {
+          const listingSummary = await getListingSummaryForEnquiry(cleanListingId);
+          if (!listingSummary) {
+            return NextResponse.json(
+              { error: "Referenced listing was not found." },
+              { status: 404 }
+            );
+          }
+          if (listingSummary.state !== "published") {
+            return NextResponse.json(
+              { error: "Referenced listing is not available for enquiries." },
+              { status: 400 }
+            );
+          }
+          // Authoritative title from database; never trust client title for single operational listings
+          resolvedListingTitle = listingSummary.title || resolvedListingTitle;
+        }
+      }
+    }
+
+    const userName =
+      validatedFields.name ||
+      (typeof user?.name === "string" ? user.name.trim() : "") ||
+      "Client";
+    const userEmail = (
+      validatedFields.email ||
+      (typeof user?.email === "string" ? user.email.trim() : "")
+    ).toLowerCase();
+    const userPhone =
+      validatedFields.phone ||
+      (typeof user?.phone === "string" ? user.phone.trim() : "");
+    const userCompany =
+      validatedFields.company ||
+      (typeof user?.company === "string" ? user.company.trim() : "") ||
+      "Personal Account";
 
     const payload = {
       user_id: user && isValidUuid(user.id) ? user.id : null,
       account_id: user?.account_id || user?.id || "guest",
-      type: type || "listing",
-      source: source || "marketplace",
+      type: resolvedType,
+      source: resolvedSource,
       referenced_listing_id: cleanListingId,
       listing_title: resolvedListingTitle,
       user_name: userName,
       user_email: userEmail,
       user_phone: userPhone,
       user_company: userCompany,
-      message: String(message).trim(),
-      budget_band: budget_band || null,
-      timeline: timeline || null,
-      sponsorship_tier: sponsorship_tier || null,
+      message: message.trim(),
+      budget_band: validatedFields.budget_band || null,
+      timeline: validatedFields.timeline || null,
+      sponsorship_tier: validatedFields.sponsorship_tier || null,
       stage: "Enquiry received",
       assignee: "ops-unassigned",
       notes: [
         {
           author: "System (Capture)",
-          text: `Enquiry submitted via ${source || "marketplace"} path.`,
+          text: `Enquiry submitted via ${resolvedSource} path.`,
           timestamp: new Date().toISOString(),
         },
       ],

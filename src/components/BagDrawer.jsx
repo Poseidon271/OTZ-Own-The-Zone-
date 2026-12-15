@@ -1,22 +1,23 @@
 "use client";
 
 import React, { useState } from "react";
+import { useRouter } from "next/navigation";
 import { useBag } from "@/context/BagContext";
 import MdiIcon from "@/components/MdiIcon";
 import PublicationImage from "@/components/marketplace/PublicationImage";
 import { resolvePublicationMedia } from "@/lib/publicationMediaResolver";
 
 export default function BagDrawer() {
+  const router = useRouter();
   const {
     bag,
     isBagOpen,
     setIsBagOpen,
     removeFromBag,
     updateDuration,
-    clearBag,
   } = useBag();
 
-  const [isCheckedOut, setIsCheckedOut] = useState(false);
+  const [isPlanPreview, setIsPlanPreview] = useState(false);
 
   // Calculate dynamic pricing
   const totalBudget = bag.reduce(
@@ -24,14 +25,18 @@ export default function BagDrawer() {
     0
   );
 
-  const handleCheckout = () => {
-    setIsCheckedOut(true);
+  const handleOpenPreview = () => {
+    setIsPlanPreview(true);
   };
 
-  const handleCloseSuccess = () => {
-    clearBag();
-    setIsCheckedOut(false);
+  const handleClosePreview = () => {
+    setIsPlanPreview(false);
+  };
+
+  const handleProceedToQuote = () => {
+    setIsPlanPreview(false);
     setIsBagOpen(false);
+    router.push("/cart");
   };
 
   const handlePrint = () => {
@@ -46,7 +51,10 @@ export default function BagDrawer() {
         {/* Background Backdrop Overlay */}
         <div
           className="absolute inset-0 bg-slate-950/80 backdrop-blur-md transition-opacity duration-300 no-print"
-          onClick={isCheckedOut ? handleCloseSuccess : () => setIsBagOpen(false)}
+          onClick={() => {
+            setIsPlanPreview(false);
+            setIsBagOpen(false);
+          }}
         ></div>
 
         {/* Sliding Sidebar Panel */}
@@ -70,7 +78,10 @@ export default function BagDrawer() {
                 Your Media Plan
               </h2>
               <button
-                onClick={isCheckedOut ? handleCloseSuccess : () => setIsBagOpen(false)}
+                onClick={() => {
+                  setIsPlanPreview(false);
+                  setIsBagOpen(false);
+                }}
                 className="text-[#A5B2BF] hover:text-[#F2F6FA] transition-colors p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
               >
                 <MdiIcon name="close" className="text-xl" />
@@ -79,23 +90,39 @@ export default function BagDrawer() {
 
             {/* Body Content */}
             <div className="flex-1 overflow-y-auto px-6 py-4 flex flex-col justify-between">
-              {isCheckedOut ? (
-                /* Success Checkout State */
-                <div className="flex-1 flex flex-col items-center justify-center text-center py-12 animate-fade-in">
-                  <div className="h-16 w-16 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 mb-6 shadow-[0_0_20px_rgba(16,185,129,0.1)]">
-                    <MdiIcon name="check-circle-outline" className="text-3xl" />
+              {isPlanPreview ? (
+                /* Campaign Plan Draft Preview (does not submit or delete cart) */
+                <div className="flex-1 flex flex-col items-center justify-center text-center py-10 animate-fade-in">
+                  <div className="h-16 w-16 rounded-full bg-[#FF5A1F]/10 border border-[#FF5A1F]/30 flex items-center justify-center text-[#FF5A1F] mb-6">
+                    <MdiIcon name="file-document-outline" className="text-3xl" />
                   </div>
-                  <h3 className="text-xl font-bold text-[#F2F6FA] mb-2">Quote Requested!</h3>
-                  <p className="text-sm text-[#A5B2BF] max-w-sm mb-8">
-                    Your campaign plan has been submitted! Our team will verify asset availability and email you a verified quote.
+                  <h3 className="text-xl font-bold text-[#F2F6FA] mb-2">Campaign Plan Draft</h3>
+                  <p className="text-sm text-[#A5B2BF] max-w-sm mb-6">
+                    {bag.length} {bag.length === 1 ? "placement" : "placements"} &bull; Est. ₹{totalBudget.toLocaleString()}. Review your draft estimate or continue to the quote enquiry form to submit.
                   </p>
-                  <button
-                    type="button"
-                    onClick={handleCloseSuccess}
-                    className="w-full rounded-xl bg-[#B8C7D9] px-4 py-3 text-sm font-semibold text-[#111827] shadow-lg hover:bg-[#D4E2EC] transition-all duration-300 cursor-pointer"
-                  >
-                    Return to Marketplace
-                  </button>
+                  <div className="w-full space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={handleProceedToQuote}
+                      className="w-full rounded-xl bg-[#FF5A1F] px-4 py-3 text-sm font-bold text-white shadow-lg hover:bg-[#E0480B] transition-colors cursor-pointer"
+                    >
+                      Proceed to Quote Enquiry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePrint}
+                      className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm font-semibold text-[#F2F6FA] hover:bg-white/10 transition-colors cursor-pointer"
+                    >
+                      Print / Save Estimate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClosePreview}
+                      className="w-full rounded-xl bg-[#B8C7D9] px-4 py-3 text-sm font-semibold text-[#111827] hover:bg-[#D4E2EC] transition-colors cursor-pointer"
+                    >
+                      Back to Media Plan
+                    </button>
+                  </div>
                 </div>
               ) : bag.length === 0 ? (
                 /* Empty Cart State */
@@ -118,7 +145,7 @@ export default function BagDrawer() {
                 <div className="space-y-4 flex-grow py-2">
                   {bag.map((item) => (
                     <div
-                      key={item.id}
+                      key={item.cart_item_id || `${item.id}::${item.specs || ""}`}
                       className="flex gap-4 p-3 rounded-xl border border-white/10 bg-white/5 relative group transition-colors duration-200"
                     >
                       {/* Item Thumbnail */}
@@ -142,14 +169,17 @@ export default function BagDrawer() {
                             </h4>
                             {/* Remove button */}
                             <button
-                              onClick={() => removeFromBag(item.id)}
+                              onClick={() => removeFromBag(item.id, item.specs)}
                               className="text-[#7F8B99] hover:text-rose-400 absolute top-3 right-3 transition-colors p-1 cursor-pointer"
                               title="Remove item"
                             >
                               <MdiIcon name="trash-can-outline" className="text-lg" />
                             </button>
                           </div>
-                          <p className="text-xs text-[#A5B2BF]">{item.category}</p>
+                          <p className="text-xs text-[#A5B2BF]">
+                            {item.category}
+                            {item.specs ? ` • ${item.specs}` : ""}
+                          </p>
                         </div>
 
                         {/* Controls and pricing */}
@@ -161,7 +191,7 @@ export default function BagDrawer() {
                             </label>
                             <select
                               value={item.duration || 1}
-                              onChange={(e) => updateDuration(item.id, e.target.value)}
+                              onChange={(e) => updateDuration(item.id, e.target.value, item.specs)}
                               className="bg-slate-900 border border-white/10 rounded px-1.5 py-0.5 text-xs text-[#F2F6FA] outline-none focus:border-[#B8C7D9]"
                             >
                               {[...Array(12)].map((_, i) => (
@@ -185,8 +215,8 @@ export default function BagDrawer() {
                 </div>
               )}
 
-              {/* Bottom Plan Summary & Checkout */}
-              {!isCheckedOut && bag.length > 0 && (
+              {/* Bottom Plan Summary & Plan Preview */}
+              {!isPlanPreview && bag.length > 0 && (
                 <div className="border-t border-white/10 pt-5 mt-6 space-y-4">
                   <div className="flex justify-between items-center text-sm">
                     <span className="text-[#A5B2BF] font-medium">Items in Plan</span>
@@ -213,10 +243,10 @@ export default function BagDrawer() {
 
                     <button
                       type="button"
-                      onClick={handleCheckout}
+                      onClick={handleOpenPreview}
                       className="w-full rounded-xl bg-[#B8C7D9] px-4 py-3.5 text-sm font-bold text-[#111827] shadow-lg shadow-[#B8C7D9]/15 hover:bg-[#D4E2EC] transition-all duration-300 cursor-pointer"
                     >
-                      Generate Plan / Request Quote
+                      Preview Plan / Request Quote
                     </button>
                   </div>
                 </div>
@@ -266,8 +296,11 @@ export default function BagDrawer() {
           </thead>
           <tbody className="divide-y divide-slate-200 text-sm">
             {bag.map((item) => (
-              <tr key={item.id}>
-                <td className="py-4 font-bold text-slate-900">{item.title}</td>
+              <tr key={item.cart_item_id || `${item.id}::${item.specs || ""}`}>
+                <td className="py-4 font-bold text-slate-900">
+                  {item.title}
+                  {item.specs ? <span className="block text-xs font-normal text-slate-500">{item.specs}</span> : null}
+                </td>
                 <td className="py-4 text-slate-600">{item.category}</td>
                 <td className="py-4 text-slate-600">{item.location}</td>
                 <td className="py-4 text-slate-700">{item.duration || 1} {item.duration === 1 ? 'Month' : 'Months'}</td>

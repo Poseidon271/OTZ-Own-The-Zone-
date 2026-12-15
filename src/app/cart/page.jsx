@@ -86,11 +86,21 @@ export default function CartPage() {
     return type.includes("magazine");
   }).length;
 
+  const getItemDuration = (item) => {
+    const parsed = parseInt(item?.duration, 10);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
+  };
+
+  const getItemEstimatedSpend = (item) => {
+    if (typeof item?.price !== "number" || item.price <= 0) return 0;
+    return item.price * getItemDuration(item);
+  };
+
   const validPriceItems = bag.filter(
     (item) => typeof item.price === "number" && item.price > 0
   );
   const totalEstimatedSpend = validPriceItems.reduce(
-    (sum, item) => sum + item.price,
+    (sum, item) => sum + getItemEstimatedSpend(item),
     0
   );
   const hasValidPrice = validPriceItems.length > 0;
@@ -108,16 +118,17 @@ export default function CartPage() {
 
     try {
       const itemsListFormatted = bag
-        .map(
-          (item, idx) =>
-            `${idx + 1}. ${item.name || item.title} [${
-              item.mediaType || item.subCategory || "Print"
-            }] - Placement: ${item.specs || "Standard"} - Est. Spend: ${
-              typeof item.price === "number" && item.price > 0
-                ? formatIndianCurrency(item.price)
-                : "Price on Request"
-            }`
-        )
+        .map((item, idx) => {
+          const dur = getItemDuration(item);
+          const itemSpend = getItemEstimatedSpend(item);
+          return `${idx + 1}. ${item.name || item.title} [${
+            item.mediaType || item.subCategory || "Print"
+          }] - Placement: ${item.display_specs || item.specs || "Standard"} - Duration: ${dur} ${
+            dur === 1 ? "Month" : "Months"
+          } - Est. Spend: ${
+            itemSpend > 0 ? formatIndianCurrency(itemSpend) : "Price on Request"
+          }`;
+        })
         .join("\n");
 
       const messageContent = `Print Advertising Cart Enquiry for ${bag.length} Publication(s):\n\n${itemsListFormatted}\n\nClient Campaign Brief & Notes:\n${
@@ -131,7 +142,7 @@ export default function CartPage() {
         body: JSON.stringify({
           type: "marketplace_cart",
           source: "marketplace_cart",
-          referenced_listing_id: bag.map((i) => i.id).join(", "),
+          referenced_listing_id: Array.from(new Set(bag.map((i) => i.id))).join(", "),
           listing_title: `${bag.length} Print Media Opportunities (${bag
             .map((i) => i.name || i.title)
             .slice(0, 3)
@@ -148,9 +159,9 @@ export default function CartPage() {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
-      if (!res.ok) {
+      if (!res.ok || data?.success === false) {
         throw new Error(data.error || "Failed to submit enquiry. Please try again.");
       }
 
@@ -275,7 +286,7 @@ export default function CartPage() {
 
                   return (
                     <article
-                      key={`${item.id}-${item.specs || index}`}
+                      key={item.cart_item_id || `${item.id}::${item.specs || ""}`}
                       className="p-5 sm:p-6 rounded-xl bg-[#0F2444] border border-[#1E375C] hover:border-[#FF5A1F]/60 shadow-[0_4px_24px_rgba(0,0,0,0.25)] transition-all duration-200 flex flex-col sm:flex-row gap-5 items-start sm:items-center justify-between text-left"
                     >
                       {/* Thumbnail & Identity */}
@@ -334,11 +345,17 @@ export default function CartPage() {
                       <div className="w-full sm:w-auto flex sm:flex-col items-center sm:items-end justify-between sm:justify-center border-t sm:border-t-0 border-[#1E375C] pt-3 sm:pt-0 gap-3 shrink-0">
                         <div className="text-left sm:text-right">
                           <span className="text-[10px] font-mono uppercase tracking-wider text-[#677E9E] block">
-                            Starting Rate
+                            Est. Spend ({getItemDuration(item)}{" "}
+                            {getItemDuration(item) === 1 ? "Month" : "Months"})
                           </span>
                           <span className="text-base sm:text-lg font-black text-[#FF5A1F] font-display block">
-                            {formatIndianCurrency(item.price)}
+                            {formatIndianCurrency(getItemEstimatedSpend(item))}
                           </span>
+                          {getItemDuration(item) > 1 && item.price > 0 && (
+                            <span className="text-[10px] text-[#A5B5CD] font-mono block">
+                              {formatIndianCurrency(item.price)} / mo
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-2">
@@ -537,22 +554,26 @@ export default function CartPage() {
                       </span>
                     </div>
                     <ul className="divide-y divide-[#1E375C]/60 text-xs">
-                      {bag.map((i, idx) => (
-                        <li
-                          key={idx}
-                          className="py-1.5 flex items-center justify-between text-white"
-                        >
-                          <span className="truncate pr-2">
-                            {i.name || i.title}{" "}
-                            <span className="text-[#A5B5CD] text-[11px]">
-                              ({i.specs || "Standard"})
+                      {bag.map((i) => {
+                        const dur = getItemDuration(i);
+                        return (
+                          <li
+                            key={i.cart_item_id || `${i.id}::${i.specs || ""}`}
+                            className="py-1.5 flex items-center justify-between text-white"
+                          >
+                            <span className="truncate pr-2">
+                              {i.name || i.title}{" "}
+                              <span className="text-[#A5B5CD] text-[11px]">
+                                ({i.display_specs || i.specs || "Standard"} &bull; {dur}{" "}
+                                {dur === 1 ? "Mo" : "Mos"})
+                              </span>
                             </span>
-                          </span>
-                          <span className="text-[#FF5A1F] font-mono font-semibold shrink-0">
-                            {formatIndianCurrency(i.price)}
-                          </span>
-                        </li>
-                      ))}
+                            <span className="text-[#FF5A1F] font-mono font-semibold shrink-0">
+                              {formatIndianCurrency(getItemEstimatedSpend(i))}
+                            </span>
+                          </li>
+                        );
+                      })}
                     </ul>
                   </div>
 
