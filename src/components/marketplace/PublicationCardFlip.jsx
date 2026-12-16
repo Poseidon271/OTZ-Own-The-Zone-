@@ -27,6 +27,7 @@ import NewspaperEnquiryModal from "./NewspaperEnquiryModal";
 import MagazineEnquiryModal from "./MagazineEnquiryModal";
 import PublicationImage from "./PublicationImage";
 import { resolvePublicationMedia } from "@/lib/publicationMediaResolver";
+import { resolveListingDetailHref } from "@/lib/listingDetailRoute";
 
 function formatIndianCurrency(amount) {
   if (amount === undefined || amount === null || isNaN(amount)) return "Price on Request";
@@ -69,11 +70,10 @@ export default function PublicationCardFlip({ publication, type = "newspaper" })
         }`
       : item.location || "National";
 
-  const detailHref =
-    item.detailHrefOverride ||
-    (isNewspaper
-      ? `/marketplace/newspaper/${item.id}`
-      : `/marketplace/magazine/${item.id}`);
+  const detailHref = resolveListingDetailHref({
+    ...item,
+    mediaType: isNewspaper ? "Newspaper" : "Magazine",
+  });
 
   const buildPublicationCartPayload = () => ({
     id: item.id,

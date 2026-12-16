@@ -1,7 +1,7 @@
 import React from "react";
-import { getListingById, ListingsUnavailableError } from "@/lib/listingsRepository";
-import Navbar from "@/components/Navbar";
-import MdiIcon from "@/components/MdiIcon";
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { resolveListingDetailById } from "@/lib/listingDetailResolver";
 import ListingClientPage from "./ListingClientPage";
 
 export const dynamic = "force-dynamic";
@@ -10,71 +10,62 @@ export const dynamic = "force-dynamic";
 export async function generateMetadata({ params }) {
   const resolvedParams = await params;
   const id = resolvedParams.id;
-  let listing = null;
+  const resolved = await resolveListingDetailById(id);
 
-  try {
-    listing = await getListingById(id);
-  } catch (err) {
-    if (err instanceof ListingsUnavailableError || err?.status === 503) {
-      return {
-        title: "Listing Unavailable | Own The Zone",
-        description: "The listings service is temporarily unavailable.",
-      };
-    }
-    throw err;
-  }
-  
-  if (!listing) {
+  if (resolved.kind === "unavailable") {
     return {
-      title: "Listing Not Found | Own The Zone",
-      description: "This advertising zone is not available in our catalog."
+      title: "Listing Unavailable | Own The Zone",
+      description: "The listings service is temporarily unavailable.",
     };
   }
 
+  if (resolved.kind !== "listing" || !resolved.listing) {
+    return {
+      title: "Listing Not Found | Own The Zone",
+      description: "This advertising zone is not available in our catalog.",
+    };
+  }
+
+  const listing = resolved.listing;
   return {
     title: `Advertise on ${listing.title} | OTZ`,
     description: `Book prime ${listing.media_type} ad slots on ${listing.title} with verified reach of ${listing.visibility_metric} (${listing.reach_source}).`,
     alternates: {
-      canonical: `/listings/${listing.id}`
-    }
+      canonical: `/listings/${listing.id}`,
+    },
   };
 }
 
 export default async function ListingPage({ params }) {
   const resolvedParams = await params;
   const id = resolvedParams.id;
-  let listing = null;
-  let unavailableError = false;
+  const resolved = await resolveListingDetailById(id);
 
-  try {
-    listing = await getListingById(id);
-  } catch (err) {
-    if (err instanceof ListingsUnavailableError || err?.status === 503) {
-      unavailableError = true;
-    } else {
-      throw err;
-    }
+  if (resolved.kind === "redirect" && resolved.href) {
+    redirect(resolved.href);
   }
 
-  if (unavailableError) {
+  if (resolved.kind === "unavailable") {
     return (
       <div className="theme-dark min-h-screen bg-[var(--surface-canvas)] text-[var(--text-primary)] flex flex-col items-center justify-center p-6 text-center">
         <h1 className="text-h1 text-[var(--status-error)] mb-2">Listing Temporarily Unavailable</h1>
         <p className="text-small text-[var(--text-secondary)]">The listings service is temporarily unavailable. Please try again shortly.</p>
-        <a href="/for-brands" className="btn-primary mt-6">Return to For Brands</a>
+        <Link href="/marketplace" className="btn-primary mt-6">Return to Marketplace</Link>
       </div>
     );
   }
 
-  if (!listing) {
+  if (resolved.kind !== "listing" || !resolved.listing) {
     return (
       <div className="theme-dark min-h-screen bg-[var(--surface-canvas)] text-[var(--text-primary)] flex flex-col items-center justify-center p-6 text-center">
         <h1 className="text-h1 text-[var(--status-error)] mb-2">Listing Not Found</h1>
-        <p className="text-small text-[var(--text-secondary)]">The requested advertisement zone does not exist or has been removed.</p>
-        <a href="/for-brands" className="btn-primary mt-6">Return to For Brands</a>
+        <p className="text-small text-[var(--text-secondary)]">The requested media listing is unavailable or has been removed from our active directory.</p>
+        <Link href="/marketplace" className="btn-primary mt-6">Return to Marketplace</Link>
       </div>
     );
   }
+
+  const listing = resolved.listing;
 
   // Generate JSON-LD Schema (Section 4.3)
   const isEvent = listing.media_type === "Event or Venue";

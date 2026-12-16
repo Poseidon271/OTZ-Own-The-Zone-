@@ -22,7 +22,7 @@ export async function resolve(specifier, context, nextResolve) {
   }
   if (specifier.startsWith("@/")) {
     let target = path.join(root, "src", specifier.slice(2));
-    if (!target.endsWith(".js") && !target.endsWith(".mjs")) target += ".js";
+    if (!target.endsWith(".js") && !target.endsWith(".mjs") && !target.endsWith(".json")) target += ".js";
     specifier = pathToFileURL(target).href;
   }
   if (specifier.endsWith("/supabaseServer.js") || specifier.endsWith("/supabaseServer")) {
@@ -101,6 +101,10 @@ export async function load(url, context, nextLoad) {
         export class ListingsUnavailableError extends Error {}
         export const getHostListingIds = async (user) => globalThis.__MOCK_HOST_LISTING_IDS__(user);
         export const getListingSummaryForEnquiry = async (id) => globalThis.__MOCK_LISTING_SUMMARY__(id);
+        export const getListingById = async (id) => {
+          const s = await globalThis.__MOCK_LISTING_SUMMARY__(id);
+          return s && s.state === "published" ? s : null;
+        };
         export const getListingForCartValidation = async (id) => {
           if (globalThis.__MOCK_CART_LISTING__) return globalThis.__MOCK_CART_LISTING__(id);
           const s = await globalThis.__MOCK_LISTING_SUMMARY__(id);
@@ -121,6 +125,12 @@ export async function load(url, context, nextLoad) {
         };
       \`,
     };
+  }
+  if (url.endsWith(".json")) {
+    const fs = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const raw = fs.readFileSync(fileURLToPath(url), "utf8");
+    return { shortCircuit: true, format: "module", source: "export default " + raw + ";" };
   }
   return nextLoad(url, context);
 }
@@ -1265,4 +1275,97 @@ test("19. DB listing validation accepts published/pending_review/expired/on_requ
   } finally {
     globalThis.__MOCK_CART_LISTING__ = null;
   }
+});
+
+test("21. Cart & marketplace View Details canonical route resolution covers all media types, legacy IDs, and unknown IDs without mutating cart", async () => {
+  const { resolveListingDetailHref, resolveCanonicalListingTypeLabel } = await import("../src/lib/listingDetailRoute.js");
+  const { resolveListingDetailById } = await import("../src/lib/listingDetailResolver.js");
+
+  // 1. Canonical route hrefs across all supported item types
+  assert.equal(
+    resolveListingDetailHref({ id: "news-times-of-india", mediaType: "Newspaper" }),
+    "/marketplace/newspaper/news-times-of-india"
+  );
+  assert.equal(
+    resolveListingDetailHref({ id: "np-times-of-india", mediaType: "Newspaper" }),
+    "/marketplace/newspaper/np-times-of-india"
+  );
+  assert.equal(
+    resolveListingDetailHref({ id: "mag-india-today", mediaType: "Magazine" }),
+    "/marketplace/magazine/mag-india-today"
+  );
+  assert.equal(
+    resolveListingDetailHref({ id: "mkt-digital-jiohotstar", mediaType: "Digital & CTV" }),
+    "/listings/mkt-digital-jiohotstar"
+  );
+  assert.equal(
+    resolveListingDetailHref({ id: "mkt-outdoor-bandra-sea-link", mediaType: "Outdoor & OOH" }),
+    "/listings/mkt-outdoor-bandra-sea-link"
+  );
+  assert.equal(
+    resolveListingDetailHref({ id: "mkt-news-times-of-india", mediaType: "Newspapers" }),
+    "/listings/mkt-news-times-of-india"
+  );
+  assert.equal(
+    resolveListingDetailHref({ id: "AD-001", mediaType: "Outdoor" }),
+    "/listings/AD-001"
+  );
+  assert.equal(
+    resolveListingDetailHref({ id: "digital-custom-1", mediaType: "Digital" }),
+    "/listings/digital-custom-1"
+  );
+  assert.equal(
+    resolveListingDetailHref({ id: "archived-unknown-999", mediaType: "Outdoor" }),
+    "/listings/archived-unknown-999"
+  );
+
+  // Type labels do not mislabel non-newspapers as Magazine
+  assert.equal(resolveCanonicalListingTypeLabel({ id: "mkt-digital-jiohotstar", mediaType: "Digital & CTV" }), "Digital & CTV");
+  assert.equal(resolveCanonicalListingTypeLabel({ id: "mkt-outdoor-bandra-sea-link", mediaType: "Outdoor & OOH" }), "Outdoor & OOH");
+  assert.equal(resolveCanonicalListingTypeLabel({ id: "news-times-of-india" }), "Newspaper");
+  assert.equal(resolveCanonicalListingTypeLabel({ id: "mag-india-today" }), "Magazine");
+
+  // 2. Detail-page resolver resolves newspaper, magazine, digital, outdoor, legacy AD-*, and unknown IDs
+  const newsResolved = await resolveListingDetailById("np-times-of-india");
+  assert.equal(newsResolved.kind, "redirect");
+  assert.equal(newsResolved.href, "/marketplace/newspaper/news-times-of-india");
+
+  const magResolved = await resolveListingDetailById("mag-india-today");
+  assert.equal(magResolved.kind, "redirect");
+  assert.equal(magResolved.href, "/marketplace/magazine/mag-india-today");
+
+  const digitalResolved = await resolveListingDetailById("mkt-digital-jiohotstar");
+  assert.equal(digitalResolved.kind, "listing");
+  assert.equal(digitalResolved.listing.id, "mkt-digital-jiohotstar");
+  assert.equal(digitalResolved.listing.title, "JioHotstar Live Sports & Premium OTT Pack");
+
+  const outdoorResolved = await resolveListingDetailById("mkt-outdoor-bandra-sea-link");
+  assert.equal(outdoorResolved.kind, "listing");
+  assert.equal(outdoorResolved.listing.id, "mkt-outdoor-bandra-sea-link");
+  assert.equal(outdoorResolved.listing.title, "Bandra-Worli Sea Link Digital Corridor");
+
+  const toiMktResolved = await resolveListingDetailById("mkt-news-times-of-india");
+  assert.equal(toiMktResolved.kind, "listing");
+  assert.equal(toiMktResolved.listing.id, "mkt-news-times-of-india");
+
+  const adResolved = await resolveListingDetailById("AD-001");
+  assert.equal(adResolved.kind, "listing");
+  assert.equal(adResolved.listing.id, "AD-001");
+
+  const unknownResolved = await resolveListingDetailById("nonexistent-archived-id-999");
+  assert.equal(unknownResolved.kind, "not_found");
+  assert.equal(unknownResolved.listing, null);
+
+  // 3. Cart page & PublicationCardFlip both use resolveListingDetailHref; cart state is untouched
+  const cartPageSrc = fs.readFileSync(path.join(root, "src/app/cart/page.jsx"), "utf8");
+  const flipCardSrc = fs.readFileSync(path.join(root, "src/components/marketplace/PublicationCardFlip.jsx"), "utf8");
+  assert.ok(cartPageSrc.includes("resolveListingDetailHref(item)"));
+  assert.ok(!cartPageSrc.includes("`/marketplace/magazine/${item.id}`"), "cart/page.jsx must not fallback all non-newspapers to magazine");
+  assert.ok(flipCardSrc.includes("resolveListingDetailHref("));
+  assert.ok(!flipCardSrc.includes("`/marketplace/magazine/${item.id}`"), "PublicationCardFlip must use shared resolveListingDetailHref");
+
+  // 4. Generic listing-unavailable message on /listings/[id]
+  const listingPageSrc = fs.readFileSync(path.join(root, "src/app/listings/[id]/page.js"), "utf8");
+  assert.ok(listingPageSrc.includes("Listing Not Found"));
+  assert.ok(!listingPageSrc.includes("Magazine Not Found"));
 });

@@ -25,6 +25,10 @@ import {
 } from "lucide-react";
 import PublicationImage from "@/components/marketplace/PublicationImage";
 import { resolvePublicationMedia } from "@/lib/publicationMediaResolver";
+import {
+  resolveListingDetailHref,
+  resolveCanonicalListingTypeLabel,
+} from "@/lib/listingDetailRoute";
 
 // Robust Indian Currency Formatter with fallback
 function formatIndianCurrency(num) {
@@ -280,9 +284,12 @@ export default function CartPage() {
                     .toLowerCase()
                     .includes("newspaper");
 
-                  const detailHref = isNewspaper
-                    ? `/marketplace/newspaper/${item.id}`
-                    : `/marketplace/magazine/${item.id}`;
+                  const detailHref = resolveListingDetailHref(item);
+                  const mediaTypeLabel = resolveCanonicalListingTypeLabel(item);
+                  const thumbSrc =
+                    item.logo ||
+                    item.image ||
+                    resolvePublicationMedia(item, isNewspaper ? "newspaper" : "magazine").logo;
 
                   return (
                     <article
@@ -294,7 +301,7 @@ export default function CartPage() {
                         {/* Publication Image / Logo */}
                         <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-lg bg-[#0B1E3B] border border-[#1E375C] overflow-hidden shrink-0 flex items-center justify-center p-1">
                           <PublicationImage
-                            src={resolvePublicationMedia(item, isNewspaper ? "newspaper" : "magazine").logo}
+                            src={thumbSrc}
                             alt={item.name || item.title}
                             publicationName={item.name || item.title}
                             category={item.category}
@@ -307,7 +314,7 @@ export default function CartPage() {
                         <div className="space-y-1.5 flex-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider bg-[#0B1E3B] text-[#FF5A1F] border border-[#1E375C]">
-                              {isNewspaper ? "Newspaper" : "Magazine"}
+                              {mediaTypeLabel}
                             </span>
                             <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-semibold uppercase tracking-wider bg-[#132A4F] text-[#A5B5CD] border border-[#1E375C]">
                               {item.category || "General Interest"}

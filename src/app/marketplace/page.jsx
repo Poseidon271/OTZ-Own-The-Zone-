@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useCallback, useSyncExternalStore, Suspense } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useSyncExternalStore, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import Navbar from "@/components/Navbar";
@@ -18,6 +18,7 @@ import {
   filterMarketplaceListings,
   sortAndPlaceListings,
 } from "@/data/marketplaceListings";
+import { mergeMarketplaceListings } from "@/lib/marketplaceListingAdapter";
 import {
   SORT_OPTIONS,
   getCategoryById,
@@ -78,12 +79,32 @@ function MarketplaceDiscoveryContent() {
 
   // Detail Drawer & Enquiry Modal state
   const [detailListing, setDetailListing] = useState(null);
+  const [operationalListings, setOperationalListings] = useState([]);
   const [enquiryState, setEnquiryState] = useState({
     isOpen: false,
     listing: null,
     selectedOption: null,
     mode: "listing",
   });
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/listings")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data || !Array.isArray(data.listings)) return;
+        setOperationalListings(data.listings);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const allMarketplaceListings = useMemo(
+    () => mergeMarketplaceListings(MARKETPLACE_LISTINGS, operationalListings),
+    [operationalListings]
+  );
 
   const totalOptionsCount = useMemo(() => getTotalTaxonomyOptionCount(), []);
   const activeCategoryObj = useMemo(
@@ -148,13 +169,13 @@ function MarketplaceDiscoveryContent() {
   }, [selectedCategory, selectedSubOption, searchQuery, filters]);
 
   const filteredListings = useMemo(() => {
-    return filterMarketplaceListings(MARKETPLACE_LISTINGS, {
+    return filterMarketplaceListings(allMarketplaceListings, {
       selectedCategory,
       selectedSubOption,
       searchQuery,
       ...filters,
     });
-  }, [selectedCategory, selectedSubOption, searchQuery, filters]);
+  }, [allMarketplaceListings, selectedCategory, selectedSubOption, searchQuery, filters]);
 
   const sortedListings = useMemo(() => {
     return sortAndPlaceListings(filteredListings, sortBy);
@@ -377,7 +398,7 @@ function MarketplaceDiscoveryContent() {
           {/* LEFT SIDEBAR (Desktop Sticky) */}
           <div className="hidden lg:block w-72 xl:w-80 shrink-0 sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto custom-scrollbar pr-0.5">
             <MarketplaceSidebar
-              allListings={MARKETPLACE_LISTINGS}
+              allListings={allMarketplaceListings}
               selectedCategory={selectedCategory}
               selectedSubOption={selectedSubOption}
               onSelectCategory={handleSelectCategory}
@@ -589,7 +610,7 @@ function MarketplaceDiscoveryContent() {
             </div>
             <div className="flex-1 overflow-y-auto p-3">
               <MarketplaceSidebar
-                allListings={MARKETPLACE_LISTINGS}
+                allListings={allMarketplaceListings}
                 selectedCategory={selectedCategory}
                 selectedSubOption={selectedSubOption}
                 onSelectCategory={(cat) => {

@@ -23,6 +23,14 @@ import {
 } from "@/lib/serverAuth";
 import { getAdminConfig, isProduction, isValidUuid } from "@/lib/envServer";
 import { enforceRateLimit } from "@/lib/rateLimit";
+import {
+  checkEmailAccountExists,
+  claimRegistrationCompletionToken,
+  extractClientIp,
+  issueEmailOtpChallenge,
+  releaseRegistrationCompletionToken,
+  verifyEmailOtpChallenge,
+} from "@/lib/emailOtpService";
 
 const writeAuditLog = (userId, action, entity, before = null, after = null) => {
   if (isProduction()) return;
@@ -103,6 +111,265 @@ export async function POST(request) {
     }
 
     // =========================================================================
+    // 0A. UNIVERSAL EMAIL ENTRY: CHECK EXISTING vs NEW EMAIL OTP
+    // =========================================================================
+    if (action === "start-email-auth" || action === "send-email-otp") {
+      const cleanEmail = String(body?.email || "").trim().toLowerCase();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return NextResponse.json(
+          { error: "Please enter a valid email address." },
+          { status: 400 }
+        );
+      }
+
+      const emailRateLimit = enforceRateLimit(request, {
+        keyPrefix: "auth:email-otp",
+        identifier: cleanEmail,
+        limit: 10,
+        windowMs: 60 * 1000,
+      });
+      if (emailRateLimit) return emailRateLimit;
+
+      let existsCheck;
+      try {
+        existsCheck = await checkEmailAccountExists(cleanEmail);
+      } catch (err) {
+        console.error("Email existence check failed:", err?.message || err);
+        return NextResponse.json(
+          { error: "Unable to verify email status. Please try again." },
+          { status: 500 }
+        );
+      }
+
+      if (existsCheck.exists) {
+        return NextResponse.json({
+          success: true,
+          accountExists: true,
+          nextStep: "password",
+        });
+      }
+
+      const otpResult = await issueEmailOtpChallenge({
+        email: cleanEmail,
+        role: sanitizePublicRole(body?.role),
+        ipAddress: extractClientIp(request),
+      });
+
+      if (!otpResult.ok) {
+        return NextResponse.json(
+          {
+            error: otpResult.error,
+            retryAfterSeconds: otpResult.retryAfterSeconds,
+          },
+          { status: otpResult.status || 400 }
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        accountExists: false,
+        nextStep: "otp",
+        expiresInSeconds: otpResult.expiresInSeconds,
+        resendCooldownSeconds: otpResult.resendCooldownSeconds,
+        intendedRole: otpResult.intendedRole,
+        message: "Verification code sent to your email address.",
+      });
+    }
+
+    // =========================================================================
+    // 0B. VERIFY EMAIL OTP (PRE-REGISTRATION)
+    // =========================================================================
+    if (action === "verify-email-otp") {
+      const cleanEmail = String(body?.email || "").trim().toLowerCase();
+      const emailVerifyRateLimit = enforceRateLimit(request, {
+        keyPrefix: "auth:email-verify",
+        identifier: cleanEmail,
+        limit: 15,
+        windowMs: 60 * 1000,
+      });
+      if (emailVerifyRateLimit) return emailVerifyRateLimit;
+
+      const verifyRes = await verifyEmailOtpChallenge({
+        email: cleanEmail,
+        code: body?.code,
+      });
+
+      if (!verifyRes.ok) {
+        return NextResponse.json({ error: verifyRes.error }, { status: verifyRes.status || 400 });
+      }
+
+      return NextResponse.json({
+        success: true,
+        verified: true,
+        completionToken: verifyRes.completionToken,
+        intendedRole: verifyRes.intendedRole,
+      });
+    }
+
+    // =========================================================================
+    // 0C. COMPLETE REGISTRATION AFTER OTP VERIFICATION
+    // =========================================================================
+    if (action === "complete-email-registration") {
+      const cleanEmail = String(body?.email || "").trim().toLowerCase();
+      const completeRateLimit = enforceRateLimit(request, {
+        keyPrefix: "auth:complete-registration",
+        identifier: cleanEmail || "invalid",
+        limit: 10,
+        windowMs: 60 * 1000,
+      });
+      if (completeRateLimit) return completeRateLimit;
+
+      const finalName = String(body?.name || body?.full_name || "").trim();
+      const finalPhone = String(body?.phone || "").trim();
+      const finalCompany =
+        String(body?.company || body?.company_name || "").trim() || "Personal Account";
+      const password = String(body?.password || "");
+      const completionToken = String(body?.completionToken || "").trim();
+
+      if (!cleanEmail || !completionToken) {
+        return NextResponse.json(
+          { error: "Email verification is required before creating an account." },
+          { status: 400 }
+        );
+      }
+      if (!finalName) {
+        return NextResponse.json({ error: "Full name is required." }, { status: 400 });
+      }
+      if (password.length < 8) {
+        return NextResponse.json(
+          { error: "Password must be at least 8 characters long." },
+          { status: 400 }
+        );
+      }
+
+      const { adminEmail } = getAdminConfig();
+      if (adminEmail && cleanEmail === adminEmail) {
+        return NextResponse.json(
+          { error: "This email address is reserved and cannot be used for public registration." },
+          { status: 403 }
+        );
+      }
+
+      if (!isServerSupabaseConfigured()) {
+        return NextResponse.json(
+          { error: "Authentication service is not configured." },
+          { status: 503 }
+        );
+      }
+
+      const tokenClaim = await claimRegistrationCompletionToken({
+        email: cleanEmail,
+        completionToken,
+      });
+      if (!tokenClaim.ok) {
+        return NextResponse.json({ error: tokenClaim.error }, { status: tokenClaim.status || 400 });
+      }
+
+      const requestedRole = String(body?.role || "").trim().toLowerCase();
+      const finalRole =
+        requestedRole === "host" || requestedRole === "brand"
+          ? requestedRole
+          : sanitizePublicRole(tokenClaim.intendedRole);
+      const adminSupabase = getSupabaseServer();
+      const publicSupabase = getSupabasePublicServer();
+
+      const { data: createdData, error: createErr } = await adminSupabase.auth.admin.createUser({
+        email: cleanEmail,
+        password,
+        email_confirm: true,
+        user_metadata: {
+          full_name: finalName,
+          name: finalName,
+          phone: finalPhone,
+          company: finalCompany,
+          role: finalRole,
+        },
+        app_metadata: {
+          provider: "email",
+          role: finalRole,
+        },
+      });
+
+      if (createErr || !createdData?.user) {
+        const msg = String(createErr?.message || "").toLowerCase();
+        if (msg.includes("already") || msg.includes("exists") || msg.includes("registered")) {
+          return NextResponse.json(
+            { error: "An account with this email already exists. Please sign in instead." },
+            { status: 409 }
+          );
+        }
+        await releaseRegistrationCompletionToken({
+          challengeId: tokenClaim.challengeId,
+          completionToken,
+        });
+        return NextResponse.json(
+          { error: createErr?.message || "Unable to create account." },
+          { status: 400 }
+        );
+      }
+
+      const createdUser = createdData.user;
+      const { error: profErr } = await adminSupabase.from("profiles").upsert(
+        [
+          {
+            id: createdUser.id,
+            email: cleanEmail,
+            full_name: finalName,
+            phone: finalPhone,
+            company: finalCompany,
+            role: finalRole,
+          },
+        ],
+        { onConflict: "id" }
+      );
+
+      if (profErr) {
+        console.error("Supabase profile upsert error on verified signup:", profErr.message);
+        if (typeof adminSupabase.auth?.admin?.deleteUser === "function") {
+          await adminSupabase.auth.admin.deleteUser(createdUser.id).catch(() => {});
+        }
+        await releaseRegistrationCompletionToken({
+          challengeId: tokenClaim.challengeId,
+          completionToken,
+        });
+        return NextResponse.json(
+          { error: "Unable to save profile details. Please try completing registration again." },
+          { status: 500 }
+        );
+      }
+
+      // Establish real Supabase session + HttpOnly otz_session cookie
+      const { data: signInData, error: signInErr } = await publicSupabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
+
+      const token = signInData?.session?.access_token || null;
+      if (!signInErr && token) {
+        const expiresAt = signInData.session?.expires_at
+          ? new Date(signInData.session.expires_at * 1000).toISOString()
+          : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+        setAuthCookies(cookieStore, token, expiresAt);
+      }
+
+      return NextResponse.json({
+        success: true,
+        authenticated: Boolean(token),
+        user: sanitizeSessionUser({
+          id: createdUser.id,
+          account_id: createdUser.id,
+          name: finalName,
+          email: cleanEmail,
+          phone: finalPhone,
+          company: finalCompany,
+          role: finalRole,
+          state: "verified",
+        }),
+        message: "Account created and verified successfully!",
+      });
+    }
+
+    // =========================================================================
     // 0. EMAIL + PASSWORD LOGIN Flow (Single Supabase Auth signIn + Admin Guard)
     // =========================================================================
     if (action === "login-password" || action === "login") {
@@ -112,6 +379,14 @@ export async function POST(request) {
       }
 
       const cleanEmail = email.trim().toLowerCase();
+      const loginEmailLimit = enforceRateLimit(request, {
+        keyPrefix: "auth:login-email",
+        identifier: cleanEmail,
+        limit: 15,
+        windowMs: 60 * 1000,
+      });
+      if (loginEmailLimit) return loginEmailLimit;
+
       const { adminEmail, adminPassword, isConfigured: hasAdminEnv } = getAdminConfig();
       const isAdminEmail = Boolean(adminEmail && cleanEmail === adminEmail);
 
@@ -619,272 +894,99 @@ export async function POST(request) {
         }
       }
 
-      // Passwordless Lead Capture / Legacy Phone OTP Registration (LeadPopup)
+      // Passwordless Lead Capture (LeadPopup) - saves inquiry only; account creation uses Email OTP flow
       if (!finalName || !finalEmail || !finalPhone || !finalCompany) {
         return NextResponse.json({ error: "Missing mandatory fields" }, { status: 400 });
       }
 
-      if (isProduction()) {
-        // Persist lead details safely to existing Supabase tables without forging an OTP session
-        if (isServerSupabaseConfigured()) {
-          try {
-            const adminSupabase = getSupabaseServer();
-            let leadErr = null;
-            if (finalRole === "host") {
-              const { error: vendorErr } = await adminSupabase.from("vendor_submissions").insert([
-                {
-                  name: finalName,
-                  business_name: finalCompany,
-                  phone: finalPhone,
-                  email: finalEmail,
-                  media_type: profileData?.mediaType || "OOH",
-                  status: "New",
-                },
-              ]);
-              leadErr = vendorErr;
-            } else {
-              const { error: brandErr } = await adminSupabase.from("brand_requests").insert([
-                {
-                  name: finalName,
-                  company_name: finalCompany,
-                  phone: finalPhone,
-                  email: finalEmail,
-                  media_channel: "Onboarding Lead",
-                  request_details:
-                    profileData && typeof profileData === "object" ? profileData : {},
-                  status: "New",
-                },
-              ]);
-              leadErr = brandErr;
+      if (isServerSupabaseConfigured()) {
+        const sessionUser = await getSessionUser(request).catch(() => null);
+        const authenticatedUserId =
+          sessionUser?.id && isValidUuid(sessionUser.id) ? sessionUser.id : null;
+        try {
+          const adminSupabase = getSupabaseServer();
+          let leadErr = null;
+          if (finalRole === "host") {
+            const vendorPayload = {
+              name: finalName,
+              business_name: finalCompany,
+              phone: finalPhone,
+              email: finalEmail,
+              media_type: profileData?.mediaType || "OOH",
+              status: "New",
+            };
+            if (authenticatedUserId) {
+              vendorPayload.user_id = authenticatedUserId;
             }
+            const { error: vendorErr } = await adminSupabase
+              .from("vendor_submissions")
+              .insert([vendorPayload]);
+            leadErr = vendorErr;
+          } else {
+            const brandPayload = {
+              name: finalName,
+              company_name: finalCompany,
+              phone: finalPhone,
+              email: finalEmail,
+              media_channel: "Onboarding Lead",
+              request_details:
+                profileData && typeof profileData === "object" ? profileData : {},
+              status: "New",
+            };
+            if (authenticatedUserId) {
+              brandPayload.user_id = authenticatedUserId;
+            }
+            const { error: brandErr } = await adminSupabase
+              .from("brand_requests")
+              .insert([brandPayload]);
+            leadErr = brandErr;
+          }
 
-            if (leadErr) {
-              console.error("Production lead capture Supabase error:", leadErr.message || leadErr);
-              return NextResponse.json(
-                { error: "Unable to save your onboarding details. Please try again." },
-                { status: 500 }
-              );
-            }
-          } catch (leadErr) {
-            console.error("Production lead capture persistence error:", leadErr.message || leadErr);
+          if (leadErr) {
+            console.error("Lead capture Supabase error:", leadErr.message || leadErr);
             return NextResponse.json(
               { error: "Unable to save your onboarding details. Please try again." },
               { status: 500 }
             );
           }
-
+        } catch (leadErr) {
+          console.error("Lead capture persistence error:", leadErr.message || leadErr);
           return NextResponse.json(
-            {
-              success: true,
-              leadSaved: true,
-              otpUnavailable: true,
-              verificationAvailable: false,
-              requiresAccountCreation: true,
-              message:
-                "Your inquiry details have been saved! Phone SMS verification is currently unavailable in production. Create an account with Email & Password or Google to access your dashboard.",
-            },
-            { status: 200 }
+            { error: "Unable to save your onboarding details. Please try again." },
+            { status: 500 }
           );
         }
 
         return NextResponse.json(
-          { error: "Database service is not configured. Please sign up with Email & Password or Google." },
-          { status: 503 }
-        );
-      }
-
-      // Development-only local FileDb OTP registration
-      const existingUser =
-        db.find("users", "email", finalEmail) || db.find("users", "phone", finalPhone);
-      if (existingUser) {
-        return NextResponse.json(
-          { error: "Account with this email/phone already exists" },
-          { status: 400 }
-        );
-      }
-
-      const account = db.insert("accounts", {
-        name: finalName,
-        company: finalCompany,
-        role: finalRole,
-        state: "unverified",
-      });
-
-      const user = db.insert("users", {
-        account_id: account.id,
-        name: finalName,
-        email: finalEmail,
-        phone: finalPhone,
-        role: finalRole,
-        last_login_at: null,
-      });
-
-      const otpCode = crypto.randomInt(100000, 1000000).toString();
-      const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-
-      db.insert("otp_challenges", {
-        user_id: user.id,
-        phone: finalPhone,
-        code: otpCode,
-        purpose: "registration",
-        attempts: 0,
-        expires_at: expiresAt,
-        consumed_at: null,
-      });
-
-      return NextResponse.json({
-        success: true,
-        userId: user.id,
-        accountId: account.id,
-        debugOtp: otpCode,
-        message: "Registration completed. OTP sent to phone.",
-      });
-    }
-
-    // =========================================================================
-    // 2. REQUEST OTP Flow (Non-production local fallback only)
-    // =========================================================================
-    if (action === "request-otp") {
-      if (isProduction()) {
-        return NextResponse.json(
           {
-            error:
-              "Phone SMS OTP authentication is unavailable without an SMS provider. Please sign in with Email & Password or Google.",
+            success: true,
+            leadSaved: true,
+            requiresAccountCreation: !sessionUser,
+            message: sessionUser
+              ? "Your inquiry details have been saved! Our team will review your submission and reach out shortly."
+              : "Your inquiry details have been saved! Complete email verification to access your dashboard.",
           },
-          { status: 503 }
+          { status: 200 }
         );
       }
 
-      const { phone } = body;
-      if (!phone) {
-        return NextResponse.json({ error: "Phone number is required" }, { status: 400 });
-      }
-
-      const user = db.find("users", "phone", phone);
-      if (!user) {
-        return NextResponse.json(
-          { error: "Phone number not registered. Please register first." },
-          { status: 404 }
-        );
-      }
-
-      const account = db.find("accounts", "id", user.account_id);
-      if (account && account.state === "suspended") {
-        return NextResponse.json(
-          { error: "Account is suspended. Please contact support." },
-          { status: 403 }
-        );
-      }
-
-      const otpCode = crypto.randomInt(100000, 1000000).toString();
-      const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-
-      db.insert("otp_challenges", {
-        user_id: user.id,
-        phone,
-        code: otpCode,
-        purpose: "login",
-        attempts: 0,
-        expires_at: expiresAt,
-        consumed_at: null,
-      });
-
-      return NextResponse.json({
-        success: true,
-        userId: user.id,
-        debugOtp: otpCode,
-        message: "OTP generated successfully.",
-      });
-    }
-
-    // =========================================================================
-    // 3. VERIFY OTP Flow (Non-production local fallback only)
-    // =========================================================================
-    if (action === "verify-otp") {
-      if (isProduction()) {
-        return NextResponse.json(
-          {
-            error:
-              "Phone SMS OTP verification is unavailable without an SMS provider. Please sign in with Email & Password or Google.",
-          },
-          { status: 503 }
-        );
-      }
-
-      const { userId, code } = body;
-      if (!userId || !code) {
-        return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
-      }
-
-      const user = db.find("users", "id", userId);
-      if (!user) {
-        return NextResponse.json({ error: "User not found" }, { status: 404 });
-      }
-
-      const challenges = db.get(
-        "otp_challenges",
-        (c) => c.user_id === user.id && !c.consumed_at
+      return NextResponse.json(
+        { error: "Database service is not configured. Please try again later." },
+        { status: 503 }
       );
-      if (challenges.length === 0) {
-        return NextResponse.json(
-          { error: "No active OTP request found. Please request a new OTP." },
-          { status: 400 }
-        );
-      }
+    }
 
-      challenges.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-      const latestChallenge = challenges[0];
-
-      if (new Date() > new Date(latestChallenge.expires_at)) {
-        return NextResponse.json({ error: "OTP expired. Please request a new OTP." }, { status: 400 });
-      }
-
-      if (latestChallenge.attempts >= 5) {
-        db.update("accounts", "id", user.account_id, { state: "suspended" });
-        return NextResponse.json(
-          { error: "Too many failed attempts. Account locked. Contact support." },
-          { status: 403 }
-        );
-      }
-
-      if (!safeCompare(String(latestChallenge.code), String(code))) {
-        db.update("otp_challenges", "id", latestChallenge.id, {
-          attempts: latestChallenge.attempts + 1,
-        });
-        return NextResponse.json(
-          { error: `Invalid verification code. Attempts left: ${5 - (latestChallenge.attempts + 1)}` },
-          { status: 400 }
-        );
-      }
-
-      db.update("otp_challenges", "id", latestChallenge.id, {
-        consumed_at: new Date().toISOString(),
-      });
-
-      const account = db.find("accounts", "id", user.account_id);
-      if (account && account.state === "unverified") {
-        db.update("accounts", "id", user.account_id, { state: "verified" });
-      }
-
-      db.update("users", "id", user.id, { last_login_at: new Date().toISOString() });
-
-      const sessionToken = `session_${crypto.randomBytes(32).toString("hex")}`;
-      const sessionExpiry = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-
-      db.insert("sessions", {
-        user_id: user.id,
-        token: sessionToken,
-        expires_at: sessionExpiry,
-        revoked_at: null,
-      });
-
-      setAuthCookies(cookieStore, sessionToken, sessionExpiry);
-
-      return NextResponse.json({
-        success: true,
-        authenticated: true,
-        user: sanitizeSessionUser(user, account),
-      });
+    // =========================================================================
+    // 2. DEPRECATED LEGACY PHONE OTP FLOWS (Replaced by Email OTP)
+    // =========================================================================
+    if (action === "request-otp" || action === "verify-otp") {
+      return NextResponse.json(
+        {
+          error:
+            "Phone SMS OTP is no longer supported. Please use Email Verification or Email & Password.",
+        },
+        { status: 410 }
+      );
     }
 
     // =========================================================================

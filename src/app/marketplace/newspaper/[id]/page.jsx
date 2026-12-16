@@ -458,18 +458,15 @@ export default function NewspaperDetailPage() {
                   Request Official Quotation
                 </button>
 
-                <button
-                  type="button"
-                  onClick={handleBagToggle}
-                  className={`w-full py-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
-                    inBag
-                      ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-400"
-                      : "bg-[#132A4F] border-[#1E375C] text-[#A5B5CD] hover:text-white hover:border-[#FF5A1F]"
-                  }`}
-                >
-                  {inBag ? <Check className="w-3.5 h-3.5" /> : <ShoppingBag className="w-3.5 h-3.5" />}
-                  <span>{inBag ? "In Media Cart" : "Add to Media Cart"}</span>
-                </button>
+                <MarketplaceAddToCartButton
+                  itemPayload={buildNewspaperCartPayload}
+                  listingName={newspaper.name}
+                  listingId={newspaper.id}
+                  specs={resolvedSpecs}
+                  allowRemoveToggle={true}
+                  variant="secondary"
+                  fullWidth={true}
+                />
               </div>
             </div>
 

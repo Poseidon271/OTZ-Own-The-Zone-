@@ -14,13 +14,22 @@ export function getClientIp(request) {
   if (!request || typeof request.headers?.get !== "function") {
     return "unknown";
   }
+  const edgeIp =
+    request.headers.get("x-vercel-forwarded-for") ||
+    request.headers.get("cf-connecting-ip") ||
+    request.headers.get("x-real-ip");
+  if (edgeIp && edgeIp.trim()) {
+    return edgeIp.split(",")[0].trim();
+  }
   const forwarded = request.headers.get("x-forwarded-for");
   if (forwarded && forwarded.trim()) {
-    return forwarded.split(",")[0].trim();
-  }
-  const realIp = request.headers.get("x-real-ip") || request.headers.get("cf-connecting-ip");
-  if (realIp && realIp.trim()) {
-    return realIp.trim();
+    const parts = forwarded
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (parts.length > 0) {
+      return parts[parts.length - 1];
+    }
   }
   return "unknown";
 }

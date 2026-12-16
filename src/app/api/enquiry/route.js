@@ -10,6 +10,7 @@ import {
   ListingsUnavailableError,
 } from "@/lib/listingsRepository";
 import { getStaticCatalogListing } from "@/lib/staticCatalogLookup";
+import { enrichInquiriesWithProfileContacts } from "@/lib/inquiryContactEnrichment";
 
 const ENQUIRY_PAGE_SIZE = 500;
 const ENQUIRY_MAX_SCAN_PAGES = 20; // Bounded scan of up to 10,000 cart enquiry rows per filtered query
@@ -119,6 +120,10 @@ function formatSupabaseEnquiry(enq) {
     userEmail: enq.user_email,
     userPhone: enq.user_phone,
     userCompany: enq.user_company,
+    brandName: enq.user_name,
+    brandCompany: enq.user_company,
+    brandEmail: enq.user_email,
+    brandPhone: enq.user_phone,
     listingTitle: enq.listing_title || "Direct Sourcing Request",
   };
 }
@@ -194,8 +199,19 @@ export async function GET(request) {
           return NextResponse.json({ error: "Failed to load enquiries." }, { status: 500 });
         }
 
+        const enrichedEnquiries = await enrichInquiriesWithProfileContacts(
+          supabase,
+          sbEnq || [],
+          {
+            name: "user_name",
+            email: "user_email",
+            phone: "user_phone",
+            company: "user_company",
+          }
+        );
+
         return NextResponse.json({
-          enquiries: (sbEnq || []).map(formatSupabaseEnquiry),
+          enquiries: enrichedEnquiries.map(formatSupabaseEnquiry),
         });
       }
 

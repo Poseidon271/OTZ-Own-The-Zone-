@@ -10,6 +10,7 @@ import MdiIcon from "@/components/MdiIcon";
 import NewspaperFilterSidebar from "@/components/marketplace/NewspaperFilterSidebar";
 import NewspaperCard from "@/components/marketplace/NewspaperCard";
 import { getAllNewspapers } from "@/lib/newspaperData";
+import { mergePublicationListings } from "@/lib/marketplaceListingAdapter";
 import { matchesLocation } from "@/lib/locationData";
 import {
   Search,
@@ -27,7 +28,27 @@ function NewspaperMarketplaceContent() {
   const searchParams = useSearchParams();
   const initialQuery = searchParams.get("q") || "";
 
-  const allNewspapers = useMemo(() => getAllNewspapers(), []);
+  const staticNewspapers = useMemo(() => getAllNewspapers(), []);
+  const [operationalListings, setOperationalListings] = useState([]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/listings")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data || !Array.isArray(data.listings)) return;
+        setOperationalListings(data.listings);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const allNewspapers = useMemo(
+    () => mergePublicationListings(staticNewspapers, operationalListings, "newspaper"),
+    [staticNewspapers, operationalListings]
+  );
 
   // Filter state
   const [searchQuery, setSearchQuery] = useState(initialQuery);

@@ -11,6 +11,7 @@ export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authModalOptions, setAuthModalOptions] = useState({});
   const [mounted, setMounted] = useState(false);
   const [toast, setToast] = useState(null);
 
@@ -27,8 +28,25 @@ export function AuthProvider({ children }) {
         credentials: "include",
         body: JSON.stringify({ action: "get-session" }),
       });
+
+      const contentType = res.headers.get("content-type") || "";
+      if (!contentType.toLowerCase().includes("application/json")) {
+        const preview = (await res.text().catch(() => "")).slice(0, 120);
+        console.error(
+          `Session sync failed: /api/auth returned HTTP ${res.status} with non-JSON content-type (${contentType || "unknown"})${preview ? ` — ${preview}` : ""}`
+        );
+        return;
+      }
+
       const data = await res.json();
-      if (res.ok && data.user) {
+      if (!res.ok) {
+        console.error(
+          `Session sync failed: /api/auth returned HTTP ${res.status}: ${data?.error || "Unknown error"}`
+        );
+        return;
+      }
+
+      if (data.user) {
         setUser(data.user);
         if (typeof window !== "undefined") {
           localStorage.setItem("otz_user", JSON.stringify(data.user));
@@ -110,7 +128,14 @@ export function AuthProvider({ children }) {
     const handleAuthChange = () => {
       syncSession();
     };
-    const handleOpenModal = () => setIsAuthModalOpen(true);
+    const handleOpenModal = (e) => {
+      if (e?.detail && typeof e.detail === "object") {
+        setAuthModalOptions(e.detail);
+      } else {
+        setAuthModalOptions({});
+      }
+      setIsAuthModalOpen(true);
+    };
 
     window.addEventListener("auth-state-change", handleAuthChange);
     window.addEventListener("open-auth-modal", handleOpenModal);
@@ -224,11 +249,28 @@ export function AuthProvider({ children }) {
     }
   };
 
-  // 3. Continue with Google OAuth
-  const loginWithGoogle = async (redirectTo = "/dashboard") => {
+  // 3. Continue with Google OAuth (PKCE via /auth/callback)
+  const loginWithGoogle = async (redirectTo = "/dashboard", role = "brand") => {
     try {
+      const safeRedirect =
+        typeof redirectTo === "string" &&
+        redirectTo.startsWith("/") &&
+        !redirectTo.startsWith("//") &&
+        !redirectTo.includes("\\")
+          ? redirectTo
+          : "/dashboard";
+      const safeRole = role === "host" ? "host" : "brand";
+
       if (typeof window !== "undefined") {
-        localStorage.setItem("post_login_redirect", redirectTo);
+        localStorage.setItem("post_login_redirect", safeRedirect);
+        const isHttps = window.location?.protocol === "https:";
+        const secureFlag = isHttps ? "; Secure" : "";
+        document.cookie = `otz_oauth_next=${encodeURIComponent(
+          safeRedirect
+        )}; Max-Age=600; Path=/; SameSite=Lax${secureFlag}`;
+        document.cookie = `otz_oauth_role=${encodeURIComponent(
+          safeRole
+        )}; Max-Age=600; Path=/; SameSite=Lax${secureFlag}`;
       }
 
       if (!isSupabaseConfigured()) {
@@ -236,9 +278,11 @@ export function AuthProvider({ children }) {
         return { error: "Supabase not configured." };
       }
 
-      const callbackUrl = typeof window !== "undefined" 
-        ? `${window.location.origin}/auth/callback` 
-        : "/auth/callback";
+      // Use clean path without query params so Supabase exact-URL redirect allow-lists always match
+      const callbackUrl =
+        typeof window !== "undefined"
+          ? `${window.location.origin}/auth/callback`
+          : "/auth/callback";
 
       const { data, error } = await supabase.auth.signInWithOAuth({
         provider: "google",
@@ -358,47 +402,30 @@ export function AuthProvider({ children }) {
     }
   };
 
-  // 7. Legacy SMS OTP flow
-  const login = async (phone) => {
-    try {
-      const res = await fetch("/api/auth", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ action: "request-otp", phone }),
-      });
-      return await res.json();
-    } catch (err) {
-      return { error: "Network connection failed" };
-    }
-  };
+  const openAuthModal = useCallback((options = {}) => {
+    setAuthModalOptions(options && typeof options === "object" ? options : {});
+    setIsAuthModalOpen(true);
+  }, []);
 
-  const verifyOtp = async (userId, code) => {
-    try {
-      const res = await fetch("/api/auth", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ action: "verify-otp", userId, code }),
-      });
-      const data = await res.json();
-      if (res.ok && data.user) {
-        setUser(data.user);
+  // 7. Verified Email Registration Completion Sync
+  const completeVerifiedRegistration = useCallback(
+    async (userData) => {
+      if (userData) {
+        setUser(userData);
         setLoading(false);
         if (typeof window !== "undefined") {
-          localStorage.setItem("otz_user", JSON.stringify(data.user));
+          localStorage.setItem("otz_user", JSON.stringify(userData));
           localStorage.removeItem("otz_token");
         }
         setIsAuthModalOpen(false);
-        showToast(`Welcome back, ${data.user.name}!`);
+        showToast(`Account verified! Welcome to OTZ, ${userData.name || "Member"}.`);
         window.dispatchEvent(new Event("auth-state-change"));
-        return { success: true };
+      } else {
+        await syncSession();
       }
-      return data;
-    } catch (err) {
-      return { error: "Verification failed." };
-    }
-  };
+    },
+    [syncSession]
+  );
 
   // 8. Log Out
   const logout = async () => {
@@ -448,14 +475,15 @@ export function AuthProvider({ children }) {
         isAdmin,
         isAuthModalOpen,
         setIsAuthModalOpen,
-        login,
+        authModalOptions,
+        openAuthModal,
+        completeVerifiedRegistration,
         loginWithPassword,
         signUpWithPassword,
         loginWithGoogle,
         resetPassword,
         updatePassword,
         updateProfile,
-        verifyOtp,
         logout,
         syncSession,
         toast,

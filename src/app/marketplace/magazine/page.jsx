@@ -10,6 +10,7 @@ import MdiIcon from "@/components/MdiIcon";
 import MagazineFilterSidebar from "@/components/marketplace/MagazineFilterSidebar";
 import MagazineCard from "@/components/marketplace/MagazineCard";
 import { getAllMagazines } from "@/lib/magazineData";
+import { mergePublicationListings } from "@/lib/marketplaceListingAdapter";
 import { matchesLocation } from "@/lib/locationData";
 import {
   Search,
@@ -29,7 +30,27 @@ function MagazineMarketplaceContent() {
   const searchParams = useSearchParams();
   const initialQuery = searchParams.get("q") || "";
 
-  const allMagazines = useMemo(() => getAllMagazines(), []);
+  const staticMagazines = useMemo(() => getAllMagazines(), []);
+  const [operationalListings, setOperationalListings] = useState([]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/listings")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data || !Array.isArray(data.listings)) return;
+        setOperationalListings(data.listings);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const allMagazines = useMemo(
+    () => mergePublicationListings(staticMagazines, operationalListings, "magazine"),
+    [staticMagazines, operationalListings]
+  );
 
   // Filter state (unified Location + Publication + Main/Supplement + 5 attributes)
   const [searchQuery, setSearchQuery] = useState(initialQuery);

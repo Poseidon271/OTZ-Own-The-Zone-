@@ -123,7 +123,7 @@ test("3. next.config.mjs defines production security headers and valid .env.exam
   for (const key of [
     "NEXT_PUBLIC_SUPABASE_URL=",
     "NEXT_PUBLIC_SUPABASE_ANON_KEY=",
-    "NEXT_PUBLIC_SITE_URL=",
+    "SITE_URL=",
     "SUPABASE_URL=",
     "SUPABASE_SERVICE_ROLE_KEY=",
     "AUTH_SECRET=",
@@ -132,5 +132,47 @@ test("3. next.config.mjs defines production security headers and valid .env.exam
   ]) {
     assert.ok(envExample.includes(key), `.env.example missing ${key}`);
   }
+  assert.ok(!envExample.includes("NEXT_PUBLIC_SITE_URL="), ".env.example must not reference obsolete NEXT_PUBLIC_SITE_URL");
   assert.ok(!/sb_secret_|postgres:postgres|eyJhbGciOi/i.test(envExample), ".env.example must contain placeholders only");
+});
+
+test("4. resolveAppBaseUrl prioritizes private SITE_URL and preserves request/Vercel/local fallbacks", async () => {
+  const vendorSrc = fs.readFileSync(path.join(root, "src/lib/vendorOnboarding.js"), "utf8");
+  assert.ok(vendorSrc.includes("process.env.SITE_URL"), "resolveAppBaseUrl must read private SITE_URL");
+  assert.ok(!vendorSrc.includes("NEXT_PUBLIC_SITE_URL"), "vendorOnboarding.js must not reference NEXT_PUBLIC_SITE_URL");
+
+  const { resolveAppBaseUrl } = await import("../src/lib/vendorOnboarding.js");
+  const prevSiteUrl = process.env.SITE_URL;
+  const prevAppUrl = process.env.APP_URL;
+  const prevVercelUrl = process.env.VERCEL_URL;
+
+  try {
+    process.env.SITE_URL = "https://otz-own-the-zone.vercel.app/";
+    process.env.APP_URL = "https://ignored-app-url.example";
+    process.env.VERCEL_URL = "ignored-vercel.vercel.app";
+    assert.equal(
+      resolveAppBaseUrl(new Request("http://localhost:3000/api/vendor-submissions")),
+      "https://otz-own-the-zone.vercel.app"
+    );
+
+    delete process.env.SITE_URL;
+    delete process.env.APP_URL;
+    assert.equal(
+      resolveAppBaseUrl(new Request("https://preview.otz.example/api/admin")),
+      "https://preview.otz.example"
+    );
+
+    process.env.VERCEL_URL = "otz-preview.vercel.app";
+    assert.equal(resolveAppBaseUrl(null), "https://otz-preview.vercel.app");
+
+    delete process.env.VERCEL_URL;
+    assert.equal(resolveAppBaseUrl(null), "http://127.0.0.1:3000");
+  } finally {
+    if (prevSiteUrl === undefined) delete process.env.SITE_URL;
+    else process.env.SITE_URL = prevSiteUrl;
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+    if (prevVercelUrl === undefined) delete process.env.VERCEL_URL;
+    else process.env.VERCEL_URL = prevVercelUrl;
+  }
 });

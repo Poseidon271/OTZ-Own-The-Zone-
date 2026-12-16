@@ -21,7 +21,14 @@ export function getAllNewspapers() {
 
 export function getNewspaperById(id) {
   if (!id) return null;
-  const item = newspapersData.find((news) => news.id === id || news.id === `news-${id}`);
+  const cleanId = String(id).trim();
+  const npAlias = cleanId.startsWith("np-") ? `news-${cleanId.slice(3)}` : null;
+  const item = newspapersData.find(
+    (news) =>
+      news.id === cleanId ||
+      news.id === `news-${cleanId}` ||
+      (npAlias && news.id === npAlias)
+  );
   return normalizeNewspaper(item);
 }
 

@@ -4,15 +4,29 @@ import { getSupabaseServer, isServerSupabaseConfigured } from "@/lib/supabaseSer
 import { enforceCsrf, getSessionUser, isAdminOrOps } from "@/lib/serverAuth";
 import { enforceRateLimit } from "@/lib/rateLimit";
 import { buildOwnerOrFilter, isProduction, isValidUuid } from "@/lib/env";
+import { enrichInquiriesWithProfileContacts } from "@/lib/inquiryContactEnrichment";
+
+export const dynamic = "force-dynamic";
 
 const ALLOWED_BRAND_REQUEST_STATUSES = new Set([
   "New",
   "Contacted",
   "Proposal Shared",
   "In Review",
+  "Approved",
   "Confirmed",
   "Archived",
 ]);
+
+function normalizeBrandRequestRow(row) {
+  if (!row || typeof row !== "object") return row;
+  const rawStatus = typeof row.status === "string" ? row.status.trim() : "New";
+  const normalizedStatus = rawStatus.toLowerCase() === "new" ? "New" : rawStatus || "New";
+  return {
+    ...row,
+    status: normalizedStatus,
+  };
+}
 
 // GET: Authenticated Administrator & Ops access (all) or User access (own requests)
 export async function GET(request) {
@@ -26,34 +40,56 @@ export async function GET(request) {
 
     if (isServerSupabaseConfigured()) {
       const supabase = getSupabaseServer();
-      let query = supabase
-        .from("brand_requests")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(500);
+      const orFilter = !isAdmin ? buildOwnerOrFilter(user, "email") : null;
+      if (!isAdmin && !orFilter) {
+        return NextResponse.json({ success: true, brand_requests: [], requests: [] });
+      }
 
-      if (!isAdmin) {
-        const orFilter = buildOwnerOrFilter(user, "email");
-        if (!orFilter) {
-          return NextResponse.json({ success: true, brand_requests: [], requests: [] });
+      const PAGE_SIZE = 1000;
+      const allRequests = [];
+      let offset = 0;
+
+      while (true) {
+        let query = supabase
+          .from("brand_requests")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .range(offset, offset + PAGE_SIZE - 1);
+
+        if (!isAdmin && orFilter) {
+          query = query.or(orFilter);
         }
-        query = query.or(orFilter);
+
+        const { data: pageRows, error: sbError } = await query;
+
+        if (sbError) {
+          console.error("Supabase GET brand_requests error:", sbError.message || sbError);
+          return NextResponse.json(
+            { error: "Failed to load brand requests." },
+            { status: 500 }
+          );
+        }
+
+        const batch = Array.isArray(pageRows) ? pageRows : [];
+        allRequests.push(...batch);
+        if (batch.length < PAGE_SIZE) break;
+        offset += PAGE_SIZE;
       }
 
-      const { data: sbRequests, error: sbError } = await query;
+      const enrichedRequests = isAdmin
+        ? await enrichInquiriesWithProfileContacts(supabase, allRequests, {
+            name: "name",
+            email: "email",
+            phone: "phone",
+            company: "company_name",
+          })
+        : allRequests;
 
-      if (sbError) {
-        console.error("Supabase GET brand_requests error:", sbError.message || sbError);
-        return NextResponse.json(
-          { error: "Failed to load brand requests." },
-          { status: 500 }
-        );
-      }
-
+      const normalized = enrichedRequests.map(normalizeBrandRequestRow);
       return NextResponse.json({
         success: true,
-        brand_requests: sbRequests || [],
-        requests: sbRequests || [],
+        brand_requests: normalized,
+        requests: normalized,
       });
     }
 
@@ -300,9 +336,22 @@ export async function PUT(request) {
         return NextResponse.json({ error: "Brand request not found" }, { status: 404 });
       }
 
+      try {
+        await supabase.from("audit_logs").insert([
+          {
+            actor_id: String(user.id),
+            action: "update_brand_request",
+            entity: "brand_requests",
+            entity_id: String(id),
+            before: null,
+            after: updates,
+          },
+        ]);
+      } catch (_) {}
+
       return NextResponse.json({
         success: true,
-        brand_request: sbUpdated[0],
+        brand_request: normalizeBrandRequestRow(sbUpdated[0]),
       });
     }
 

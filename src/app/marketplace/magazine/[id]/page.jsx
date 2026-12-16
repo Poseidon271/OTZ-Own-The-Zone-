@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import Navbar from "@/components/Navbar";
@@ -11,6 +11,9 @@ import PublicationImage from "@/components/marketplace/PublicationImage";
 import MarketplaceAddToCartButton from "@/components/marketplace/MarketplaceAddToCartButton";
 import { resolvePublicationMedia } from "@/lib/publicationMediaResolver";
 import { getMagazineById, getAllMagazines, formatIndianCurrency, formatAudienceReach } from "@/lib/magazineData";
+import { getNewspaperById } from "@/lib/newspaperData";
+import { MARKETPLACE_LISTINGS } from "@/data/marketplaceListings";
+import { resolveListingDetailHref } from "@/lib/listingDetailRoute";
 import {
   ChevronRight,
   BookOpen,
@@ -37,6 +40,25 @@ export default function MagazineDetailPage() {
   const magazine = useMemo(() => {
     return getMagazineById(rawId);
   }, [rawId]);
+
+  const canonicalFallbackHref = useMemo(() => {
+    if (magazine || !rawId) return null;
+    const cleanId = String(rawId).trim();
+    if (
+      getNewspaperById(cleanId) ||
+      MARKETPLACE_LISTINGS.some((item) => item.id === cleanId)
+    ) {
+      const target = resolveListingDetailHref({ id: cleanId });
+      return target && !target.startsWith("/marketplace/magazine/") ? target : null;
+    }
+    return null;
+  }, [magazine, rawId]);
+
+  useEffect(() => {
+    if (canonicalFallbackHref) {
+      router.replace(canonicalFallbackHref);
+    }
+  }, [canonicalFallbackHref, router]);
 
   const media = useMemo(() => {
     return resolvePublicationMedia(magazine, "magazine");
@@ -462,18 +484,15 @@ export default function MagazineDetailPage() {
                   Request Official Quotation
                 </button>
 
-                <button
-                  type="button"
-                  onClick={handleBagToggle}
-                  className={`w-full py-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
-                    inBag
-                      ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-400"
-                      : "bg-[#132A4F] border-[#1E375C] text-[#A5B5CD] hover:text-white hover:border-[#FF5A1F]"
-                  }`}
-                >
-                  {inBag ? <Check className="w-3.5 h-3.5" /> : <ShoppingBag className="w-3.5 h-3.5" />}
-                  <span>{inBag ? "In Media Cart" : "Add to Media Cart"}</span>
-                </button>
+                <MarketplaceAddToCartButton
+                  itemPayload={buildMagazineCartPayload}
+                  listingName={magazine.name}
+                  listingId={magazine.id}
+                  specs={resolvedSpecs}
+                  allowRemoveToggle={true}
+                  variant="secondary"
+                  fullWidth={true}
+                />
               </div>
             </div>
 

@@ -18,6 +18,7 @@ const LISTING_SELECT_COLUMNS = [
   "owner_account_id",
   "owner_user_id",
   "owner_company",
+  "vendor_submission_id",
   "media_type",
   "title",
   "parent_network",
@@ -38,6 +39,14 @@ const LISTING_SELECT_COLUMNS = [
   "verified",
   "is_otz_original",
   "rejection_reason",
+  "changes_requested_reason",
+  "reviewed_by",
+  "reviewed_at",
+  "resubmitted_at",
+  "review_history",
+  "notification_status",
+  "notification_error",
+  "notification_sent_at",
   "metadata",
   "created_at",
   "updated_at",
@@ -131,6 +140,29 @@ function getSupabaseReadClient(useAdminClient = false) {
   }
 }
 
+function sanitizePublicListing(row) {
+  if (!row || typeof row !== "object") return row;
+  const meta =
+    row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
+      ? { ...row.metadata }
+      : {};
+  delete meta.contact_email;
+  delete meta.contact_phone;
+  delete meta.contact_name;
+  delete meta.supporting_documents;
+  delete meta.admin_review_notes;
+  delete meta.last_requested_fields;
+  delete meta.last_owner_response;
+
+  return {
+    ...row,
+    metadata: meta,
+    review_history: undefined,
+    notification_error: undefined,
+    notification_recipient: undefined,
+  };
+}
+
 /**
  * Fetches all published listings.
  * Uses public anon Supabase client + RLS in Supabase mode, or FileDb in local dev only.
@@ -150,12 +182,12 @@ export async function getPublishedListings() {
       throw new ListingsUnavailableError("Listings database is temporarily unavailable.", 503);
     }
 
-    return (data || []).map(normalizeListingRecord).filter(Boolean);
+    return (data || []).map(normalizeListingRecord).filter(Boolean).map(sanitizePublicListing);
   }
 
   assertLocalFallbackAllowed();
   const rows = db.get("listings", (listing) => listing.state === "published") || [];
-  return rows.map(normalizeListingRecord).filter(Boolean);
+  return rows.map(normalizeListingRecord).filter(Boolean).map(sanitizePublicListing);
 }
 
 /**
@@ -182,7 +214,7 @@ export async function getListingById(id) {
       throw new ListingsUnavailableError("Listings database is temporarily unavailable.", 503);
     }
 
-    return normalizeListingRecord(data);
+    return sanitizePublicListing(normalizeListingRecord(data));
   }
 
   assertLocalFallbackAllowed();
@@ -191,7 +223,7 @@ export async function getListingById(id) {
     return null;
   }
 
-  return normalizeListingRecord(listing);
+  return sanitizePublicListing(normalizeListingRecord(listing));
 }
 
 /**
@@ -427,6 +459,59 @@ function mapSupabaseRpcError(error, contextMessage) {
   );
 }
 
+function validateOptionalHttpsUrl(value, fieldName) {
+  const cleaned = validateOptionalString(value, fieldName);
+  if (!cleaned) return null;
+  let parsed;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new ListingValidationError(`${fieldName} must be a valid URL.`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new ListingValidationError(`${fieldName} must use https://.`);
+  }
+  return cleaned;
+}
+
+function sanitizeMetadataAssets(value, fieldName) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw new ListingValidationError(`${fieldName} must be an array.`);
+  }
+  return value
+    .filter((item) => item && typeof item === "object" && typeof item.url === "string" && item.url.trim())
+    .slice(0, 12)
+    .map((item) => ({
+      name: String(item.name || "asset").slice(0, 140),
+      path: String(item.path || "").slice(0, 300),
+      url: String(item.url).trim().slice(0, 1000),
+      bucket: String(item.bucket || "vendor-media").slice(0, 60),
+      size: Number(item.size || 0) || 0,
+      mimeType: String(item.mimeType || "").slice(0, 80),
+    }));
+}
+
+function sanitizePricingPackages(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw new ListingValidationError("pricing_packages must be an array.");
+  }
+  return value.slice(0, 20).map((pkg, idx) => {
+    if (!pkg || typeof pkg !== "object") {
+      throw new ListingValidationError(`Package #${idx + 1} must be an object.`);
+    }
+    const name = validateNonEmptyString(pkg.name, `Package #${idx + 1} name`);
+    const price = validateStrictRawPrice(pkg.price);
+    return {
+      name,
+      specs: validateOptionalString(pkg.specs, `Package #${idx + 1} specs`) || "",
+      price,
+      unit: validateOptionalString(pkg.unit, `Package #${idx + 1} billing period`) || "per campaign",
+    };
+  });
+}
+
 /**
  * Validates and creates a host-submitted listing atomically with an audit log entry.
  * Ownership and moderation fields are strictly server-derived; client overrides are ignored.
@@ -459,6 +544,65 @@ export async function createListing(record, actorUser = null) {
     year: "numeric",
   });
 
+  const rawMeta = validateOptionalMetadata(record.metadata);
+  const websiteUrl = validateOptionalHttpsUrl(rawMeta.website_url, "Website URL");
+  const rawSocial =
+    rawMeta.social_links && typeof rawMeta.social_links === "object" && !Array.isArray(rawMeta.social_links)
+      ? rawMeta.social_links
+      : {};
+  const socialLinks = {};
+  for (const key of ["instagram", "linkedin", "youtube"]) {
+    const cleanedSocial = validateOptionalHttpsUrl(rawSocial[key], `${key} URL`);
+    if (cleanedSocial) socialLinks[key] = cleanedSocial;
+  }
+
+  const contactEmail =
+    validateOptionalString(rawMeta.contact_email, "Contact email") ||
+    (actorUser.email ? String(actorUser.email).trim().toLowerCase() : null);
+  if (contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) {
+    throw new ListingValidationError("Work email must be a valid email address.");
+  }
+
+  const contactPhone =
+    validateOptionalString(rawMeta.contact_phone, "Contact phone") ||
+    (actorUser.phone ? String(actorUser.phone).trim() : null);
+  if (contactPhone && !/^\d{7,15}$/.test(contactPhone.replace(/\D/g, ""))) {
+    throw new ListingValidationError("Contact phone must contain 7 to 15 digits.");
+  }
+
+  const uploadedPhotos = sanitizeMetadataAssets(rawMeta.uploaded_photos, "uploaded_photos");
+  const supportingDocs = sanitizeMetadataAssets(rawMeta.supporting_documents, "supporting_documents");
+  const pricingPackages = sanitizePricingPackages(rawMeta.pricing_packages);
+
+  if (
+    rawMeta.availability === "Available from a Specific Date" &&
+    !validateOptionalString(rawMeta.available_from_date, "available_from_date")
+  ) {
+    throw new ListingValidationError("Please specify an available-from date.");
+  }
+
+  const normalizedMeta = {
+    ...rawMeta,
+    ...(websiteUrl ? { website_url: websiteUrl } : {}),
+    ...(Object.keys(socialLinks).length > 0 ? { social_links: socialLinks } : {}),
+    ...(contactEmail ? { contact_email: contactEmail.toLowerCase() } : {}),
+    ...(validateOptionalString(rawMeta.contact_name, "contact_name") || actorUser.name
+      ? { contact_name: validateOptionalString(rawMeta.contact_name, "contact_name") || String(actorUser.name).trim() }
+      : {}),
+    ...(contactPhone ? { contact_phone: contactPhone } : {}),
+    ...(uploadedPhotos.length > 0 ? { uploaded_photos: uploadedPhotos } : {}),
+    ...(supportingDocs.length > 0 ? { supporting_documents: supportingDocs } : {}),
+    ...(pricingPackages.length > 0 ? { pricing_packages: pricingPackages } : {}),
+  };
+
+  const sponsorships =
+    pricingPackages.length > 0
+      ? pricingPackages
+      : validateStringArray(record.sponsorship_tiers, "sponsorship_tiers", {
+          required: false,
+          defaultValue: [],
+        });
+
   const payload = {
     id: generateListingId(),
     group_id: validateOptionalString(record.group_id, "group_id"),
@@ -469,7 +613,7 @@ export async function createListing(record, actorUser = null) {
     title: validateNonEmptyString(record.title, "title"),
     parent_network: validateNonEmptyString(record.parent_network, "parent_network"),
     specs: validateOptionalString(record.specs, "specs") || "",
-    image_url: validateSafeImageUrl(record.image_url),
+    image_url: validateSafeImageUrl(record.image_url) || uploadedPhotos[0]?.url || null,
     geography: validateStringArray(record.geography, "geography", { required: true }),
     niche_tags: validateStringArray(record.niche_tags, "niche_tags", { required: true }),
     language: validateStringArray(record.language, "language", {
@@ -482,16 +626,13 @@ export async function createListing(record, actorUser = null) {
     reach_date: validateOptionalString(record.reach_date, "reach_date") || defaultReachDate,
     price_band: validateNonEmptyString(record.price_band, "price_band"),
     raw_price: validateStrictRawPrice(record.raw_price),
-    sponsorship_tiers: validateStringArray(record.sponsorship_tiers, "sponsorship_tiers", {
-      required: false,
-      defaultValue: [],
-    }),
+    sponsorship_tiers: sponsorships,
     event_date: validateOptionalString(record.event_date, "event_date"),
     state: "submitted",
     verified: false,
     is_otz_original: false,
     rejection_reason: null,
-    metadata: validateOptionalMetadata(record.metadata),
+    metadata: normalizedMeta,
   };
 
   if (isServerSupabaseConfigured()) {
@@ -540,7 +681,7 @@ export async function createListing(record, actorUser = null) {
 }
 
 /**
- * Moderates an operational listing (publish / reject) atomically with audit logging.
+ * Moderates an operational listing (under_review / changes_requested / publish / reject) atomically with audit logging.
  * Protected ownership and non-moderation fields cannot be mutated here.
  */
 export async function updateListingModeration(id, updates, actorUser = null) {
@@ -549,7 +690,7 @@ export async function updateListingModeration(id, updates, actorUser = null) {
     throw new ListingValidationError("Moderation updates payload must be an object.");
   }
 
-  const allowedKeys = new Set(["state", "action", "rejection_reason", "reason", "verified"]);
+  const allowedKeys = new Set(["state", "action", "rejection_reason", "changes_requested_reason", "reason", "verified"]);
   for (const key of Object.keys(updates)) {
     if (!allowedKeys.has(key)) {
       throw new ListingValidationError(
@@ -558,13 +699,28 @@ export async function updateListingModeration(id, updates, actorUser = null) {
     }
   }
 
+  const actionMap = {
+    publish: "published",
+    reject: "rejected",
+    review: "under_review",
+    "request-changes": "changes_requested",
+  };
+
   const requestedState =
     updates.state ||
-    (updates.action === "publish" ? "published" : updates.action === "reject" ? "rejected" : "");
+    actionMap[updates.action] ||
+    "";
 
-  if (requestedState !== "published" && requestedState !== "rejected") {
+  const auditActionMap = {
+    published: "publish_listing",
+    rejected: "reject_listing",
+    under_review: "review_listing",
+    changes_requested: "request_listing_changes",
+  };
+
+  if (!auditActionMap[requestedState]) {
     throw new ListingValidationError(
-      'Invalid moderation state. Expected "published" or "rejected".'
+      'Invalid moderation state. Expected "published", "rejected", "under_review", or "changes_requested".'
     );
   }
 
@@ -582,11 +738,18 @@ export async function updateListingModeration(id, updates, actorUser = null) {
       `verified must be ${nextVerified} when state is "${requestedState}".`
     );
   }
-  const nextRejectionReason =
-    requestedState === "rejected"
-      ? validateNonEmptyString(updates.rejection_reason ?? updates.reason, "rejection_reason")
-      : null;
-  const auditAction = requestedState === "published" ? "publish_listing" : "reject_listing";
+
+  let nextReason = null;
+  if (requestedState === "rejected") {
+    nextReason = validateNonEmptyString(updates.rejection_reason ?? updates.reason, "rejection_reason");
+  } else if (requestedState === "changes_requested") {
+    nextReason = validateNonEmptyString(
+      updates.changes_requested_reason ?? updates.reason ?? updates.rejection_reason,
+      "changes_requested_reason"
+    );
+  }
+
+  const auditAction = auditActionMap[requestedState];
 
   if (isServerSupabaseConfigured()) {
     const supabase = getSupabaseReadClient(true);
@@ -594,7 +757,7 @@ export async function updateListingModeration(id, updates, actorUser = null) {
       p_id: cleanId,
       p_state: requestedState,
       p_verified: nextVerified,
-      p_rejection_reason: nextRejectionReason,
+      p_rejection_reason: nextReason,
       p_actor_id: actorId,
       p_action: auditAction,
     });
@@ -625,12 +788,15 @@ export async function updateListingModeration(id, updates, actorUser = null) {
     state: existing.state,
     verified: existing.verified,
     rejection_reason: existing.rejection_reason || null,
+    changes_requested_reason: existing.changes_requested_reason || null,
   };
 
   const updated = db.update("listings", "id", cleanId, {
     state: requestedState,
     verified: nextVerified,
-    rejection_reason: nextRejectionReason,
+    rejection_reason: requestedState === "rejected" ? nextReason : null,
+    changes_requested_reason: requestedState === "changes_requested" ? nextReason : null,
+    reviewed_at: new Date().toISOString(),
   });
 
   try {
@@ -644,6 +810,7 @@ export async function updateListingModeration(id, updates, actorUser = null) {
         state: updated.state,
         verified: updated.verified,
         rejection_reason: updated.rejection_reason,
+        changes_requested_reason: updated.changes_requested_reason,
       },
       timestamp: new Date().toISOString(),
     });
@@ -654,6 +821,119 @@ export async function updateListingModeration(id, updates, actorUser = null) {
     throw auditErr;
   }
 
+  return normalizeListingRecord(updated);
+}
+
+/**
+ * Allows an authorized administrator to edit listing fields prior to or during review
+ * with full validation and audit logging. Ownership and moderation state are unchanged.
+ */
+export async function updateListingDetailsByAdmin(id, updates, actorUser = null) {
+  const cleanId = validateNonEmptyString(typeof id === "number" ? String(id) : id, "id");
+  if (!updates || typeof updates !== "object" || Array.isArray(updates)) {
+    throw new ListingValidationError("Listing update payload must be an object.");
+  }
+  const actorId =
+    actorUser && (typeof actorUser.id === "string" || typeof actorUser.id === "number")
+      ? String(actorUser.id).trim()
+      : "";
+  if (!actorId) {
+    throw new ListingValidationError("Authenticated admin actor is required.");
+  }
+
+  const patch = {};
+  if (updates.title !== undefined) patch.title = validateNonEmptyString(updates.title, "title");
+  if (updates.media_type !== undefined) patch.media_type = validateNonEmptyString(updates.media_type, "media_type");
+  if (updates.parent_network !== undefined) patch.parent_network = validateNonEmptyString(updates.parent_network, "parent_network");
+  if (updates.owner_company !== undefined) patch.owner_company = validateOptionalString(updates.owner_company, "owner_company");
+  if (updates.specs !== undefined) patch.specs = validateOptionalString(updates.specs, "specs") || "";
+  if (updates.image_url !== undefined) patch.image_url = validateSafeImageUrl(updates.image_url);
+  if (updates.geography !== undefined) patch.geography = validateStringArray(updates.geography, "geography", { required: true });
+  if (updates.niche_tags !== undefined) patch.niche_tags = validateStringArray(updates.niche_tags, "niche_tags", { required: false, defaultValue: [] });
+  if (updates.language !== undefined) patch.language = validateStringArray(updates.language, "language", { required: true });
+  if (updates.formats !== undefined) patch.formats = validateStringArray(updates.formats, "formats", { required: true });
+  if (updates.visibility_metric !== undefined) patch.visibility_metric = validateNonEmptyString(updates.visibility_metric, "visibility_metric");
+  if (updates.reach_source !== undefined) patch.reach_source = validateNonEmptyString(updates.reach_source, "reach_source");
+  if (updates.reach_date !== undefined) patch.reach_date = validateOptionalString(updates.reach_date, "reach_date");
+  if (updates.price_band !== undefined) patch.price_band = validateNonEmptyString(updates.price_band, "price_band");
+  if (updates.raw_price !== undefined) patch.raw_price = validateStrictRawPrice(updates.raw_price);
+  if (updates.sponsorship_tiers !== undefined) {
+    if (!Array.isArray(updates.sponsorship_tiers)) {
+      throw new ListingValidationError("sponsorship_tiers must be an array.");
+    }
+    patch.sponsorship_tiers = updates.sponsorship_tiers;
+  }
+  if (updates.event_date !== undefined) patch.event_date = validateOptionalString(updates.event_date, "event_date");
+
+  if (Object.keys(patch).length === 0 && updates.metadata === undefined) {
+    throw new ListingValidationError("No editable listing fields provided.");
+  }
+
+  if (isServerSupabaseConfigured()) {
+    const supabase = getSupabaseReadClient(true);
+    const { data: existing, error: fetchErr } = await supabase
+      .from("listings")
+      .select(LISTING_SELECT_COLUMNS)
+      .eq("id", cleanId)
+      .maybeSingle();
+
+    if (fetchErr) {
+      throw new ListingsUnavailableError("Failed to load listing for editing.", 503);
+    }
+    if (!existing) {
+      throw new ListingNotFoundError("Listing not found.");
+    }
+
+    if (updates.metadata !== undefined) {
+      const validatedMeta = validateOptionalMetadata(updates.metadata);
+      patch.metadata = {
+        ...toSafeObject(existing.metadata),
+        ...validatedMeta,
+      };
+    }
+
+    const { data: updated, error: updErr } = await supabase
+      .from("listings")
+      .update(patch)
+      .eq("id", cleanId)
+      .select(LISTING_SELECT_COLUMNS)
+      .single();
+
+    if (updErr || !updated) {
+      throw new ListingsUnavailableError("Failed to update listing details.", 503);
+    }
+
+    await supabase.from("audit_logs").insert([
+      {
+        actor_id: actorId,
+        action: "update_listing_details",
+        entity: "listings",
+        entity_id: cleanId,
+        before: {
+          title: existing.title,
+          media_type: existing.media_type,
+          raw_price: existing.raw_price,
+        },
+        after: {
+          title: updated.title,
+          media_type: updated.media_type,
+          raw_price: updated.raw_price,
+          updated_fields: Object.keys(patch),
+        },
+      },
+    ]);
+
+    return normalizeListingRecord(updated);
+  }
+
+  assertLocalFallbackAllowed();
+  const existing = db.find("listings", "id", cleanId);
+  if (!existing) throw new ListingNotFoundError("Listing not found.");
+  if (updates.metadata !== undefined) {
+    const validatedMeta = validateOptionalMetadata(updates.metadata);
+    patch.metadata = { ...toSafeObject(existing.metadata), ...validatedMeta };
+  }
+  const updated = db.update("listings", "id", cleanId, patch);
   return normalizeListingRecord(updated);
 }
 
@@ -895,6 +1175,7 @@ export async function getListingSummaryForEnquiry(id) {
     owner_user_id: row.owner_user_id || null,
   };
 }
+
 /**
  * Fetches minimum safe fields from `public.listings` to validate cart additions
  * across all legitimate listing statuses without exposing private or moderation-only columns.

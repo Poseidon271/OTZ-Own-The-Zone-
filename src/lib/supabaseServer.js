@@ -24,15 +24,19 @@ export const getSupabaseServer = () => {
  * Unprivileged server-side Supabase client for user-context auth flows
  * (signInWithPassword, signUp, exchangeCodeForSession) using public anon credentials.
  */
-export const getSupabasePublicServer = () => {
+export const getSupabasePublicServer = (storageAdapter = null) => {
   const { url, anonKey, isConfigured } = getPublicSupabaseEnv();
   if (!isConfigured) {
     throw new Error("Missing or invalid NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY.");
   }
   return createClient(url, anonKey, {
     auth: {
-      persistSession: false,
+      flowType: "pkce",
+      // GoTrueClient only uses a custom `storage` adapter when `persistSession` is true
+      persistSession: Boolean(storageAdapter),
       autoRefreshToken: false,
+      detectSessionInUrl: false,
+      ...(storageAdapter ? { storage: storageAdapter } : {}),
     },
   });
 };

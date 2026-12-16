@@ -9,6 +9,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useBag } from "@/context/BagContext";
 import { ColumnLines } from "@/components/scrollx/column-lines";
 import { ShinyButton } from "@/components/scrollx/shiny-button";
+import HostInventoryWizard from "@/components/dashboard/HostInventoryWizard";
 
 function DashboardContent() {
   const router = useRouter();
@@ -57,24 +58,6 @@ function DashboardContent() {
   // Real Host Inventory & Listing Submission states
   const [hostListings, setHostListings] = useState([]);
   const [dataError, setDataError] = useState("");
-  const [submitForm, setSubmitForm] = useState({
-    title: "",
-    media_type: "OOH",
-    parent_network: "",
-    geography: "",
-    niche_tags: "",
-    language: "English, Hindi",
-    formats: "Static Display, Full Wrap",
-    visibility_metric: "",
-    reach_source: "OTZ Media Audit",
-    price_band: "₹50,000 - ₹2,00,000",
-    raw_price: "",
-    specs: "",
-    image_url: "",
-  });
-  const [submitLoading, setSubmitLoading] = useState(false);
-  const [submitError, setSubmitError] = useState("");
-
   // Fetch all user activity and requests via real httpOnly authenticated APIs
   const loadUserActivity = useCallback(async () => {
     if (!user) return;
@@ -286,105 +269,6 @@ function DashboardContent() {
         credentials: "include",
       });
     } catch (_) {}
-  };
-
-  // Host Listing Submission handler -> POST /api/listings/submit
-  const handleSubmitListing = async (e) => {
-    e.preventDefault();
-    setSubmitError("");
-
-    const splitCsv = (val) =>
-      String(val || "")
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-
-    const geography = splitCsv(submitForm.geography);
-    const niche_tags = splitCsv(submitForm.niche_tags);
-    const language = splitCsv(submitForm.language);
-    const formats = splitCsv(submitForm.formats);
-
-    if (!submitForm.title.trim()) {
-      setSubmitError("Listing title is required.");
-      return;
-    }
-    if (!submitForm.parent_network.trim()) {
-      setSubmitError("Parent media network / publisher name is required.");
-      return;
-    }
-    if (geography.length === 0) {
-      setSubmitError("Specify at least one city or geography (comma-separated).");
-      return;
-    }
-    if (niche_tags.length === 0) {
-      setSubmitError("Specify at least one niche / audience tag.");
-      return;
-    }
-    if (formats.length === 0) {
-      setSubmitError("Specify at least one advertising format.");
-      return;
-    }
-    if (!submitForm.visibility_metric.trim() || !submitForm.reach_source.trim()) {
-      setSubmitError("Visibility metric and reach source are required.");
-      return;
-    }
-    const numericPrice = Number(submitForm.raw_price);
-    if (!Number.isFinite(numericPrice) || numericPrice < 0) {
-      setSubmitError("Enter a valid non-negative base price (INR).");
-      return;
-    }
-
-    setSubmitLoading(true);
-    try {
-      const res = await fetch("/api/listings/submit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({
-          title: submitForm.title.trim(),
-          media_type: submitForm.media_type,
-          parent_network: submitForm.parent_network.trim(),
-          geography,
-          niche_tags,
-          language: language.length > 0 ? language : ["English"],
-          formats,
-          visibility_metric: submitForm.visibility_metric.trim(),
-          reach_source: submitForm.reach_source.trim(),
-          price_band: submitForm.price_band.trim(),
-          raw_price: numericPrice,
-          specs: submitForm.specs.trim(),
-          image_url: submitForm.image_url.trim() || null,
-        }),
-      });
-
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.success) {
-        showToast("Media listing submitted for operations review!");
-        setSubmitForm({
-          title: "",
-          media_type: "OOH",
-          parent_network: "",
-          geography: "",
-          niche_tags: "",
-          language: "English, Hindi",
-          formats: "Static Display, Full Wrap",
-          visibility_metric: "",
-          reach_source: "OTZ Media Audit",
-          price_band: "₹50,000 - ₹2,00,000",
-          raw_price: "",
-          specs: "",
-          image_url: "",
-        });
-        await loadUserActivity();
-        setActiveTab("host-inventory");
-      } else {
-        setSubmitError(data.error || "Unable to submit listing. Please review all fields.");
-      }
-    } catch (err) {
-      setSubmitError("Server connection failed while submitting your listing.");
-    } finally {
-      setSubmitLoading(false);
-    }
   };
 
   // Trigger login modal
@@ -1121,187 +1005,12 @@ function DashboardContent() {
 
         {/* HOST TAB B: SUBMIT SPACE (/api/listings/submit) */}
         {isHost && activeTab === "submit" && (
-          <div className="max-w-3xl bg-[#132A4F] border border-[var(--border-default)] rounded-2xl p-6 sm:p-8 space-y-6 animate-fade-in">
-            <div>
-              <h2 className="text-xl font-bold font-display text-white">Submit Media Inventory Space</h2>
-              <p className="text-xs text-[var(--text-secondary)]">
-                New spaces enter operations review before appearing live to brands across the OTZ marketplace.
-              </p>
-            </div>
-
-            {submitError && (
-              <div className="p-3.5 bg-red-500/10 border border-red-500/30 rounded-xl text-xs text-red-300 font-semibold flex items-center gap-2">
-                <MdiIcon name="alert-circle-outline" className="text-base text-red-400 shrink-0" />
-                <span>{submitError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleSubmitListing} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Space Title *</label>
-                  <input
-                    type="text"
-                    required
-                    value={submitForm.title}
-                    onChange={(e) => setSubmitForm({ ...submitForm, title: e.target.value })}
-                    placeholder="e.g. BKC Junction Digital Billboard"
-                    className="input-field focus-ring text-xs"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Media Type *</label>
-                  <select
-                    value={submitForm.media_type}
-                    onChange={(e) => setSubmitForm({ ...submitForm, media_type: e.target.value })}
-                    className="input-field focus-ring text-xs"
-                  >
-                    <option value="OOH">OOH & Billboards</option>
-                    <option value="Digital">Digital & CTV</option>
-                    <option value="Print">Print Media</option>
-                    <option value="Cinema">Cinema Screens</option>
-                    <option value="Transit">Transit & Aviation</option>
-                    <option value="Radio">Radio & FM</option>
-                    <option value="Television">Television</option>
-                    <option value="Event or Venue">Event or Venue</option>
-                    <option value="Influencer-Creator">Influencer-Creator</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Parent Network / Publisher *</label>
-                  <input
-                    type="text"
-                    required
-                    value={submitForm.parent_network}
-                    onChange={(e) => setSubmitForm({ ...submitForm, parent_network: e.target.value })}
-                    placeholder="e.g. Times OOH Media"
-                    className="input-field focus-ring text-xs"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Cities / Geography (comma-separated) *</label>
-                  <input
-                    type="text"
-                    required
-                    value={submitForm.geography}
-                    onChange={(e) => setSubmitForm({ ...submitForm, geography: e.target.value })}
-                    placeholder="Mumbai, West"
-                    className="input-field focus-ring text-xs"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Niche / Audience Tags *</label>
-                  <input
-                    type="text"
-                    required
-                    value={submitForm.niche_tags}
-                    onChange={(e) => setSubmitForm({ ...submitForm, niche_tags: e.target.value })}
-                    placeholder="Corporate, Luxury, Commuters"
-                    className="input-field focus-ring text-xs"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Available Formats *</label>
-                  <input
-                    type="text"
-                    required
-                    value={submitForm.formats}
-                    onChange={(e) => setSubmitForm({ ...submitForm, formats: e.target.value })}
-                    placeholder="20x10ft LED, Roadblock"
-                    className="input-field focus-ring text-xs"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Visibility / Reach Metric *</label>
-                  <input
-                    type="text"
-                    required
-                    value={submitForm.visibility_metric}
-                    onChange={(e) => setSubmitForm({ ...submitForm, visibility_metric: e.target.value })}
-                    placeholder="350,000 Weekly Eyeballs"
-                    className="input-field focus-ring text-xs"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Audit / Reach Source *</label>
-                  <input
-                    type="text"
-                    required
-                    value={submitForm.reach_source}
-                    onChange={(e) => setSubmitForm({ ...submitForm, reach_source: e.target.value })}
-                    placeholder="Municipal Traffic Census"
-                    className="input-field focus-ring text-xs"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Base Rate (INR) *</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    required
-                    value={submitForm.raw_price}
-                    onChange={(e) => setSubmitForm({ ...submitForm, raw_price: e.target.value })}
-                    placeholder="85000"
-                    className="input-field focus-ring text-xs"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Price Band Label *</label>
-                  <input
-                    type="text"
-                    required
-                    value={submitForm.price_band}
-                    onChange={(e) => setSubmitForm({ ...submitForm, price_band: e.target.value })}
-                    placeholder="₹50,000 - ₹2,00,000"
-                    className="input-field focus-ring text-xs"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Languages</label>
-                  <input
-                    type="text"
-                    value={submitForm.language}
-                    onChange={(e) => setSubmitForm({ ...submitForm, language: e.target.value })}
-                    placeholder="English, Hindi"
-                    className="input-field focus-ring text-xs"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-[var(--text-secondary)] uppercase">Technical Specs & Notes</label>
-                <textarea
-                  rows={3}
-                  value={submitForm.specs}
-                  onChange={(e) => setSubmitForm({ ...submitForm, specs: e.target.value })}
-                  placeholder="Dimensions, illumination hours, creative resolution..."
-                  className="input-field focus-ring text-xs"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={submitLoading}
-                className="btn-primary text-xs font-bold px-6 shadow-md"
-                style={{ color: "#0B1E3B" }}
-              >
-                {submitLoading ? "Submitting for Review..." : "Submit Inventory for Review"}
-              </button>
-            </form>
-          </div>
+          <HostInventoryWizard
+            showToast={showToast}
+            onSuccess={async () => {
+              await loadUserActivity();
+            }}
+          />
         )}
 
         {/* TAB 5: SETTINGS & PERSONAL INFO */}

@@ -565,7 +565,7 @@ export async function verifySessionToken(token) {
         // Reject admin session if a matching profile row is suspended or deletion-requested
         const { data: adminProfile, error: profErr } = await supabase
           .from("profiles")
-          .select("id, state, metadata")
+          .select("id, metadata")
           .eq("email", adminEmail)
           .maybeSingle();
 

@@ -23,24 +23,70 @@ function getSafeRedirectPath(rawPath) {
   return "/dashboard";
 }
 
+function clearTransientOauthCookies(response) {
+  const isProd = process.env.NODE_ENV === "production";
+  for (const name of ["otz_token", "otz_oauth_next", "otz_oauth_role"]) {
+    response.cookies.set(name, "", {
+      httpOnly: false,
+      secure: isProd,
+      sameSite: "lax",
+      expires: new Date(0),
+      path: "/",
+    });
+  }
+  return response;
+}
+
 function buildLoginErrorRedirect(origin, errorCode, nextPath) {
   const errorUrl = new URL("/login", origin);
   errorUrl.searchParams.set("error", errorCode);
   if (nextPath && nextPath !== "/dashboard") {
     errorUrl.searchParams.set("redirect", nextPath);
   }
-  return NextResponse.redirect(errorUrl);
+  return clearTransientOauthCookies(NextResponse.redirect(errorUrl));
 }
 
 export async function GET(request) {
   const { searchParams, origin } = new URL(request.url);
   const code = searchParams.get("code");
-  const next = getSafeRedirectPath(searchParams.get("next") || searchParams.get("redirectTo"));
+  const oauthError = searchParams.get("error");
+  const cookieNext = request.cookies?.get?.("otz_oauth_next")?.value;
+  const cookieRole = request.cookies?.get?.("otz_oauth_role")?.value;
+  const next = getSafeRedirectPath(
+    searchParams.get("next") || searchParams.get("redirectTo") || cookieNext
+  );
+  const requestedRole = searchParams.get("role") || cookieRole;
   const type = searchParams.get("type");
 
-  if (code && isServerSupabaseConfigured()) {
+  if (oauthError) {
+    const errorCode =
+      oauthError === "access_denied" ? "oauth_cancelled" : "oauth_callback_failed";
+    return buildLoginErrorRedirect(origin, errorCode, next);
+  }
+
+  if (!code) {
+    return buildLoginErrorRedirect(origin, "oauth_callback_failed", next);
+  }
+
+  if (isServerSupabaseConfigured()) {
     try {
-      const publicClient = getSupabasePublicServer();
+      const requestCookies = request.cookies;
+      const clearedPkceCookieNames = [];
+      const pkceServerStorage = {
+        getItem(key) {
+          if (!String(key).endsWith("-code-verifier")) {
+            return null;
+          }
+          const val = requestCookies?.get?.(key)?.value;
+          return typeof val === "string" ? val : null;
+        },
+        setItem() {},
+        removeItem(key) {
+          clearedPkceCookieNames.push(key);
+        },
+      };
+
+      const publicClient = getSupabasePublicServer(pkceServerStorage);
       const { data, error } = await publicClient.auth.exchangeCodeForSession(code);
 
       if (error || !data?.session || !data?.user) {
@@ -63,7 +109,7 @@ export async function GET(request) {
         const adminClient = getSupabaseServer();
         const { data: existingProf, error: profFetchErr } = await adminClient
           .from("profiles")
-          .select("id, state, metadata")
+          .select("id, metadata")
           .eq("id", data.user.id)
           .maybeSingle();
 
@@ -80,7 +126,7 @@ export async function GET(request) {
         }
 
         if (!existingProf) {
-          const safeRole = sanitizePublicRole(data.user.user_metadata?.role);
+          const safeRole = sanitizePublicRole(requestedRole || data.user.user_metadata?.role);
           const { error: profUpsertErr } = await adminClient.from("profiles").upsert(
             [
               {
@@ -138,14 +184,17 @@ export async function GET(request) {
         path: "/",
       });
 
-      // Ensure legacy JS-readable otz_token cookie is cleared
-      response.cookies.set("otz_token", "", {
-        httpOnly: false,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax",
-        expires: new Date(0),
-        path: "/",
-      });
+      // Ensure legacy JS-readable otz_token and transient OAuth/PKCE cookies are cleared
+      clearTransientOauthCookies(response);
+      for (const pkceKey of clearedPkceCookieNames) {
+        response.cookies.set(pkceKey, "", {
+          httpOnly: false,
+          secure: process.env.NODE_ENV === "production",
+          sameSite: "lax",
+          expires: new Date(0),
+          path: "/",
+        });
+      }
 
       return response;
     } catch (e) {
@@ -154,5 +203,5 @@ export async function GET(request) {
     }
   }
 
-  return NextResponse.redirect(new URL(next, origin));
+  return buildLoginErrorRedirect(origin, "oauth_callback_failed", next);
 }

@@ -1,3 +1,4 @@
+
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { isProduction, isValidUuid } from "@/lib/envServer";
@@ -15,8 +16,32 @@ import {
   ListingNotFoundError,
   ListingsUnavailableError,
   ListingValidationError,
+  updateListingDetailsByAdmin,
   updateListingModeration,
 } from "@/lib/listingsRepository";
+import { sendListingReviewOutcomeEmail } from "@/lib/emailService";
+import { resolveAppBaseUrl } from "@/lib/vendorOnboarding";
+import {
+  requestMediaOwnerMoreInfo,
+  resendMediaOwnerNotification,
+} from "@/lib/mediaOwnerReview";
+
+async function safeRevalidateMarketplace(listingId, includeHomeAndPrint = false) {
+  try {
+    const mod = await import("next/cache.js");
+    if (typeof mod?.revalidatePath === "function") {
+      mod.revalidatePath("/marketplace");
+      if (includeHomeAndPrint) {
+        mod.revalidatePath("/marketplace/newspaper");
+        mod.revalidatePath("/marketplace/magazine");
+        mod.revalidatePath("/");
+      }
+      if (listingId) {
+        mod.revalidatePath(`/listings/${String(listingId).trim()}`);
+      }
+    }
+  } catch (_) { }
+}
 
 function isMissingDatabaseObjectError(error) {
   const code = String(error?.code || "");
@@ -191,8 +216,8 @@ export async function GET(request) {
       state: acc.deletion_requested_at
         ? "deletion_requested"
         : acc.state === "suspended"
-        ? "suspended"
-        : acc.state || "verified",
+          ? "suspended"
+          : acc.state || "verified",
       phone: acc.phone || "—",
       created_at: acc.created_at || null,
       deletion_requested_at: acc.deletion_requested_at || null,
@@ -247,13 +272,126 @@ export async function POST(request) {
         return NextResponse.json({ error: "Listing ID is required" }, { status: 400 });
       }
 
-      await updateListingModeration(
+      const updated = await updateListingModeration(
         id,
         { state: "published", verified: true, rejection_reason: null },
         user
       );
 
-      return NextResponse.json({ success: true, message: "Listing approved and published." });
+      await safeRevalidateMarketplace(id, true);
+
+      let notification = null;
+      const vendorEmail = updated?.metadata?.contact_email;
+      if (vendorEmail) {
+        const baseUrl = resolveAppBaseUrl(request);
+        notification = await sendListingReviewOutcomeEmail({
+          to: vendorEmail,
+          vendorName: updated?.metadata?.contact_name || updated?.owner_company,
+          listingTitle: updated?.title,
+          state: "published",
+          listingUrl: `${baseUrl}/listings/${updated.id}`,
+        });
+      }
+
+      return NextResponse.json({
+        success: true,
+        listing: updated,
+        notification,
+        message: "Listing approved and published to OTZ Marketplace.",
+      });
+    }
+
+    // 1b. MARK LISTING UNDER REVIEW
+    if (action === "review-listing") {
+      const { id } = body;
+      if (!id || (typeof id === "string" && !id.trim())) {
+        return NextResponse.json({ error: "Listing ID is required" }, { status: 400 });
+      }
+
+      const updated = await updateListingModeration(
+        id,
+        { state: "under_review", verified: false },
+        user
+      );
+
+      return NextResponse.json({
+        success: true,
+        listing: updated,
+        message: "Listing marked as Under Review.",
+      });
+    }
+
+    // 1c. REQUEST MORE INFORMATION / CHANGES ON LISTING
+    if (action === "request-changes-listing") {
+      const { id, reason, requestedFields } = body;
+      if (!id || (typeof id === "string" && !id.trim())) {
+        return NextResponse.json({ error: "Listing ID is required" }, { status: 400 });
+      }
+      if (typeof reason !== "string" || !reason.trim()) {
+        return NextResponse.json({ error: "Change request instructions are required" }, { status: 400 });
+      }
+
+      if (isServerSupabaseConfigured()) {
+        const result = await requestMediaOwnerMoreInfo({
+          listingId: id,
+          message: reason.trim(),
+          requestedFields: Array.isArray(requestedFields) ? requestedFields : [],
+          actorUser: user,
+          baseUrl: resolveAppBaseUrl(request),
+        });
+
+        return NextResponse.json({
+          success: true,
+          listing: result.listing,
+          notification: result.notification,
+          message: result.notification?.sent
+            ? "Information request saved and secure update link emailed to the media owner."
+            : "Information request saved; email delivery failed (you can retry safely).",
+        });
+      }
+
+      const updated = await updateListingModeration(
+        id,
+        { state: "changes_requested", verified: false, changes_requested_reason: reason.trim() },
+        user
+      );
+
+      let notification = null;
+      const vendorEmail = updated?.metadata?.contact_email;
+      if (vendorEmail) {
+        notification = await sendListingReviewOutcomeEmail({
+          to: vendorEmail,
+          vendorName: updated?.metadata?.contact_name || updated?.owner_company,
+          listingTitle: updated?.title,
+          state: "changes_requested",
+          reason: reason.trim(),
+        });
+      }
+
+      return NextResponse.json({
+        success: true,
+        listing: updated,
+        notification,
+        message: "Changes requested on listing.",
+      });
+    }
+
+    // 1d. EDIT LISTING DETAILS BY ADMIN BEFORE PUBLICATION
+    if (action === "update-listing-details") {
+      const { id, updates } = body;
+      if (!id || (typeof id === "string" && !id.trim())) {
+        return NextResponse.json({ error: "Listing ID is required" }, { status: 400 });
+      }
+
+      const updated = await updateListingDetailsByAdmin(id, updates, user);
+
+      await safeRevalidateMarketplace(id, false);
+
+      return NextResponse.json({
+        success: true,
+        listing: updated,
+        message: "Listing details updated successfully.",
+      });
     }
 
     // 2. REJECT LISTING (Section 7.2)
@@ -266,13 +404,58 @@ export async function POST(request) {
         return NextResponse.json({ error: "Rejection reason is required" }, { status: 400 });
       }
 
-      await updateListingModeration(
+      const updated = await updateListingModeration(
         id,
         { state: "rejected", verified: false, rejection_reason: reason.trim() },
         user
       );
 
-      return NextResponse.json({ success: true, message: "Listing marked as rejected." });
+      await safeRevalidateMarketplace(id, false);
+
+      let notification = null;
+      const vendorEmail = updated?.metadata?.contact_email;
+      if (vendorEmail) {
+        notification = await sendListingReviewOutcomeEmail({
+          to: vendorEmail,
+          vendorName: updated?.metadata?.contact_name || updated?.owner_company,
+          listingTitle: updated?.title,
+          state: "rejected",
+          reason: reason.trim(),
+        });
+      }
+
+      return NextResponse.json({
+        success: true,
+        listing: updated,
+        notification,
+        message: "Listing marked as rejected.",
+      });
+    }
+
+    // 2b. RETRY REVIEW OUTCOME / INFO-REQUEST EMAIL NOTIFICATION
+    if (action === "resend-listing-notification") {
+      const { id } = body;
+      if (!id || (typeof id === "string" && !id.trim())) {
+        return NextResponse.json({ error: "Listing ID is required" }, { status: 400 });
+      }
+      if (!isServerSupabaseConfigured()) {
+        return NextResponse.json({ error: "Database service is not configured." }, { status: 503 });
+      }
+
+      const result = await resendMediaOwnerNotification({
+        listingId: id,
+        actorUser: user,
+        baseUrl: resolveAppBaseUrl(request),
+      });
+
+      return NextResponse.json({
+        success: true,
+        listing: result.listing,
+        notification: result.notification,
+        message: result.notification?.sent
+          ? "Notification email sent to media owner."
+          : result.notification?.error || "Notification email failed.",
+      });
     }
 
     // 3. TOGGLE ACCOUNT SUSPENSION (Section 8.3)
@@ -357,7 +540,7 @@ export async function POST(request) {
             if (targetProfile?.email) {
               await revokeAdminSessionsByEmail(targetProfile.email, "account_suspended");
             }
-          } catch (_) {}
+          } catch (_) { }
         }
 
         return NextResponse.json({

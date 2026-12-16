@@ -118,7 +118,7 @@ export default function ListingClientPage({ listing }) {
         {/* Back and Breadcrumbs */}
         <div className="flex items-center justify-between">
           <button
-            onClick={() => router.push("/for-brands")}
+            onClick={() => router.push("/marketplace")}
             className="flex items-center gap-1.5 text-xs uppercase font-bold text-[var(--text-secondary)] hover:text-[var(--action-primary)] transition-colors cursor-pointer"
           >
             <MdiIcon name="arrow-left" /> Back to Marketplace
@@ -139,11 +139,19 @@ export default function ListingClientPage({ listing }) {
             
             {/* Visual Cover */}
             <div className="relative aspect-[16/9] w-full rounded-2xl overflow-hidden border border-[var(--border-default)] shadow-sm bg-[var(--surface-subtle)]">
-              <img
-                src={listing.image_url}
-                alt={listing.title}
-                className="h-full w-full object-cover"
-              />
+              {listing.image_url ? (
+                <img
+                  src={listing.image_url}
+                  alt={listing.title}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <div className="h-full w-full bg-gradient-to-br from-[#13233C] via-[#0B1E3B] to-[#101828] flex items-center justify-center">
+                  <span className="text-2xl font-display font-black tracking-widest text-white/20 uppercase">
+                    {listing.media_type}
+                  </span>
+                </div>
+              )}
               <span className="absolute top-4 left-4 bg-slate-900/80 text-white text-xs font-bold px-3 py-1 rounded-md uppercase tracking-wider">
                 {listing.media_type}
               </span>

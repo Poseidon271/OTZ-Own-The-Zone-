@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Navbar from "@/components/Navbar";
 import MdiIcon from "@/components/MdiIcon";
@@ -13,13 +13,18 @@ import { VercelCard } from "@/components/scrollx/vercel-card";
 import { AnimatedCounter } from "@/components/scrollx/statscount";
 import { OtzTerminal } from "@/components/scrollx/otz-terminal";
 import { cn } from "@/lib/utils";
-import { supabase, isSupabaseConfigured } from "@/lib/supabaseClient";
+import VendorSubmissionDetailModal from "@/components/admin/VendorSubmissionDetailModal";
+import VendorListingReviewModal from "@/components/admin/VendorListingReviewModal";
+import AdminContactBlock from "@/components/admin/AdminContactBlock";
+
+const PAGE_SIZE = 10;
 
 export default function AdminPage() {
   const router = useRouter();
   const { user, isAdmin, loading: authLoading, logout } = useAuth();
 
-  const [activeTab, setActiveTab] = useState("vendors"); // vendors | enquiries | moderation | seeder | accounts | analytics | audit
+  const [activeTab, setActiveTab] = useState("vendors"); // vendors | brand_requests | listing_review | enquiries | moderation | seeder | accounts | analytics | audit
+  const [actionNotice, setActionNotice] = useState(null); // { type: 'success'|'warning'|'error', message }
 
   // Vendor Submissions State
   const [vendorSubmissions, setVendorSubmissions] = useState([]);
@@ -29,6 +34,8 @@ export default function AdminPage() {
   const [vendorSearch, setVendorSearch] = useState("");
   const [vendorMediaTypeFilter, setVendorMediaTypeFilter] = useState("all");
   const [vendorStatusFilter, setVendorStatusFilter] = useState("all");
+  const [vendorSortBy, setVendorSortBy] = useState("newest");
+  const [vendorPage, setVendorPage] = useState(1);
   const [updatingStatus, setUpdatingStatus] = useState(false);
 
   // Brand Requests State (brand_requests)
@@ -39,8 +46,17 @@ export default function AdminPage() {
   const [brandSearch, setBrandSearch] = useState("");
   const [brandChannelFilter, setBrandChannelFilter] = useState("all");
   const [brandStatusFilter, setBrandStatusFilter] = useState("all");
+  const [brandSortBy, setBrandSortBy] = useState("newest");
+  const [brandPage, setBrandPage] = useState(1);
   const [updatingBrandStatus, setUpdatingBrandStatus] = useState(false);
   const [brandAdminNoteInput, setBrandAdminNoteInput] = useState("");
+
+  // Vendor Listings Review Queue State
+  const [reviewSearch, setReviewSearch] = useState("");
+  const [reviewStateFilter, setReviewStateFilter] = useState("pending"); // pending | all | submitted | under_review | changes_requested | published | rejected
+  const [reviewPage, setReviewPage] = useState(1);
+  const [selectedReviewListing, setSelectedReviewListing] = useState(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
 
   // Database State Lists
   const [enquiries, setEnquiries] = useState([]);
@@ -71,17 +87,26 @@ export default function AdminPage() {
 
   const [refreshKey, setRefreshKey] = useState(0);
 
+  const vendorFetchingRef = useRef(false);
+  const brandFetchingRef = useRef(false);
+  const syncInFlightRef = useRef(false);
+
   // Auth Header helper for same-origin API calls (uses httpOnly cookie authentication)
   const getAuthHeaders = () => ({ "Content-Type": "application/json" });
 
   // Fetch Vendor Submissions strictly via authenticated server API
-  const fetchVendorSubmissions = async () => {
-    setVendorLoading(true);
-    setVendorError(null);
+  const fetchVendorSubmissions = useCallback(async ({ silent = false } = {}) => {
+    if (vendorFetchingRef.current) return;
+    vendorFetchingRef.current = true;
+    if (!silent) {
+      setVendorLoading(true);
+      setVendorError(null);
+    }
     try {
       const res = await fetch("/api/vendor-submissions", {
         headers: getAuthHeaders(),
         credentials: "include",
+        cache: "no-store",
       });
       let data = {};
       try {
@@ -91,29 +116,42 @@ export default function AdminPage() {
       }
       if (res.ok && data.success) {
         const fetched = Array.isArray(data.submissions) ? data.submissions : [];
-        setVendorSubmissions(
-          [...fetched].sort(
-            (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
-          )
+        const sorted = [...fetched].sort(
+          (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
         );
-      } else {
+        setVendorSubmissions(sorted);
+        setVendorError(null);
+        setSelectedVendor((prev) =>
+          prev ? sorted.find((item) => item.id === prev.id) || prev : null
+        );
+      } else if (!silent) {
         setVendorError(data.error || "Unable to load submissions. Please try again.");
       }
     } catch (err) {
-      setVendorError("Unable to load submissions. Please try again.");
+      if (!silent) {
+        setVendorError("Unable to load submissions. Please try again.");
+      }
     } finally {
-      setVendorLoading(false);
+      vendorFetchingRef.current = false;
+      if (!silent) {
+        setVendorLoading(false);
+      }
     }
-  };
+  }, []);
 
   // Fetch Brand Requests strictly via authenticated server API
-  const fetchBrandRequests = async () => {
-    setBrandLoading(true);
-    setBrandError(null);
+  const fetchBrandRequests = useCallback(async ({ silent = false } = {}) => {
+    if (brandFetchingRef.current) return;
+    brandFetchingRef.current = true;
+    if (!silent) {
+      setBrandLoading(true);
+      setBrandError(null);
+    }
     try {
       const res = await fetch("/api/brand-requests", {
         headers: getAuthHeaders(),
         credentials: "include",
+        cache: "no-store",
       });
       let data = {};
       try {
@@ -127,119 +165,28 @@ export default function AdminPage() {
           : Array.isArray(data.requests)
           ? data.requests
           : [];
-        setBrandRequests(
-          [...fetched].sort(
-            (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
-          )
+        const sorted = [...fetched].sort(
+          (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
         );
-      } else {
+        setBrandRequests(sorted);
+        setBrandError(null);
+        setSelectedBrandRequest((prev) =>
+          prev ? sorted.find((item) => item.id === prev.id) || prev : null
+        );
+      } else if (!silent) {
         setBrandError(data.error || "Unable to load brand requests. Please try again.");
       }
     } catch (err) {
-      setBrandError("Unable to load brand requests. Please try again.");
+      if (!silent) {
+        setBrandError("Unable to load brand requests. Please try again.");
+      }
     } finally {
-      setBrandLoading(false);
-    }
-  };
-
-  // Supabase Realtime Subscription (only when authenticated via Supabase Auth session)
-  useEffect(() => {
-    if (authLoading || !user || !isAdmin) return;
-
-    let vendorChannel = null;
-    let brandChannel = null;
-
-    if (isSupabaseConfigured() && isAdmin) {
-      try {
-        vendorChannel = supabase
-          .channel("realtime-vendor-submissions")
-          .on(
-            "postgres_changes",
-            {
-              event: "*",
-              schema: "public",
-              table: "vendor_submissions",
-            },
-            (payload) => {
-              if (payload.eventType === "INSERT" && payload.new) {
-                setVendorSubmissions((prev) => {
-                  if (prev.some((item) => item.id === payload.new.id)) {
-                    return prev;
-                  }
-                  return [payload.new, ...prev];
-                });
-              } else if (payload.eventType === "UPDATE" && payload.new) {
-                setVendorSubmissions((prev) =>
-                  prev.map((item) =>
-                    item.id === payload.new.id ? { ...item, ...payload.new } : item
-                  )
-                );
-                setSelectedVendor((prev) =>
-                  prev && prev.id === payload.new.id ? { ...prev, ...payload.new } : prev
-                );
-              } else if (payload.eventType === "DELETE" && payload.old) {
-                setVendorSubmissions((prev) =>
-                  prev.filter((item) => item.id !== payload.old.id)
-                );
-                setSelectedVendor((prev) =>
-                  prev && prev.id === payload.old.id ? null : prev
-                );
-              }
-            }
-          )
-          .subscribe();
-
-        brandChannel = supabase
-          .channel("realtime-brand-requests")
-          .on(
-            "postgres_changes",
-            {
-              event: "*",
-              schema: "public",
-              table: "brand_requests",
-            },
-            (payload) => {
-              if (payload.eventType === "INSERT" && payload.new) {
-                setBrandRequests((prev) => {
-                  if (prev.some((item) => item.id === payload.new.id)) {
-                    return prev;
-                  }
-                  return [payload.new, ...prev];
-                });
-              } else if (payload.eventType === "UPDATE" && payload.new) {
-                setBrandRequests((prev) =>
-                  prev.map((item) =>
-                    item.id === payload.new.id ? { ...item, ...payload.new } : item
-                  )
-                );
-                setSelectedBrandRequest((prev) =>
-                  prev && prev.id === payload.new.id ? { ...prev, ...payload.new } : prev
-                );
-              } else if (payload.eventType === "DELETE" && payload.old) {
-                setBrandRequests((prev) =>
-                  prev.filter((item) => item.id !== payload.old.id)
-                );
-                setSelectedBrandRequest((prev) =>
-                  prev && prev.id === payload.old.id ? null : prev
-                );
-              }
-            }
-          )
-          .subscribe();
-      } catch (e) {
-        console.warn("Supabase Realtime subscription notice:", e);
+      brandFetchingRef.current = false;
+      if (!silent) {
+        setBrandLoading(false);
       }
     }
-
-    return () => {
-      if (vendorChannel) {
-        supabase.removeChannel(vendorChannel);
-      }
-      if (brandChannel) {
-        supabase.removeChannel(brandChannel);
-      }
-    };
-  }, [authLoading, user, isAdmin]);
+  }, []);
 
   // Protect Admin Route: Only redirect if authentication check is COMPLETE and user is not admin
   useEffect(() => {
@@ -323,30 +270,171 @@ export default function AdminPage() {
 
     fetchAdminData();
     return () => { active = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authLoading, user, isAdmin, refreshKey]);
+  }, [authLoading, user, isAdmin, refreshKey, fetchVendorSubmissions, fetchBrandRequests]);
 
-  // Update Vendor Submission Status
-  const handleUpdateVendorStatus = async (id, newStatus) => {
+  // Automatic 5-second polling + tab visibility + section navigation synchronization
+  useEffect(() => {
+    if (authLoading || !user || !isAdmin) return;
+
+    let active = true;
+    const syncSubmissionsAndListings = async () => {
+      if (!active || syncInFlightRef.current) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      syncInFlightRef.current = true;
+      try {
+        await Promise.all([
+          fetchVendorSubmissions({ silent: true }),
+          fetchBrandRequests({ silent: true }),
+          fetch("/api/listings?scope=admin", {
+            headers: getAuthHeaders(),
+            credentials: "include",
+            cache: "no-store",
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (active && d?.listings) {
+                setListings(d.listings);
+              }
+            })
+            .catch(() => {}),
+        ]);
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    };
+
+    // Refresh silently when navigating to a section
+    syncSubmissionsAndListings();
+
+    const intervalId = setInterval(syncSubmissionsAndListings, 5000);
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        syncSubmissionsAndListings();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+
+    return () => {
+      active = false;
+      clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+    };
+  }, [authLoading, user, isAdmin, activeTab, fetchVendorSubmissions, fetchBrandRequests]);
+
+  // Update Vendor Submission Status / Notes / Decision Actions
+  const handleUpdateVendorStatus = async (id, newStatus, notes) => {
     setUpdatingStatus(true);
+    setActionNotice(null);
+    try {
+      const payload = { id };
+      if (newStatus) payload.status = newStatus;
+      if (notes !== undefined) payload.notes = notes;
+      const res = await fetch("/api/vendor-submissions", {
+        method: "PUT",
+        headers: getAuthHeaders(),
+        credentials: "include",
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        const nextRow = data.submission || { id, status: newStatus, notes };
+        setVendorSubmissions((prev) =>
+          prev.map((item) => (item.id === id ? { ...item, ...nextRow } : item))
+        );
+        if (selectedVendor && selectedVendor.id === id) {
+          setSelectedVendor((prev) => ({ ...prev, ...nextRow }));
+        }
+        setActionNotice({ type: "success", message: "Vendor submission updated." });
+        setRefreshKey((k) => k + 1);
+      } else {
+        setActionNotice({ type: "error", message: data.error || "Failed to update vendor submission." });
+      }
+    } catch (err) {
+      setActionNotice({ type: "error", message: "Network error updating vendor submission." });
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
+
+  const handleAcceptVendor = async (id, notes, resend = false) => {
+    setUpdatingStatus(true);
+    setActionNotice(null);
     try {
       const res = await fetch("/api/vendor-submissions", {
         method: "PUT",
         headers: getAuthHeaders(),
         credentials: "include",
-        body: JSON.stringify({ id, status: newStatus })
+        body: JSON.stringify({
+          id,
+          action: resend ? "resend-onboarding" : "accept",
+          notes,
+        }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
-        setVendorSubmissions(prev =>
-          prev.map(item => item.id === id ? { ...item, status: newStatus } : item)
-        );
-        if (selectedVendor && selectedVendor.id === id) {
-          setSelectedVendor(prev => ({ ...prev, status: newStatus }));
+        if (data.submission) {
+          setVendorSubmissions((prev) =>
+            prev.map((item) => (item.id === id ? { ...item, ...data.submission } : item))
+          );
+          setSelectedVendor((prev) =>
+            prev && prev.id === id ? { ...prev, ...data.submission } : prev
+          );
         }
+        const emailSent = Boolean(data.emailResult?.sent);
+        setActionNotice({
+          type: emailSent ? "success" : "warning",
+          message: data.message || (emailSent ? "Onboarding invite sent." : "Accepted; email delivery failed."),
+        });
+        setRefreshKey((k) => k + 1);
+      } else {
+        setActionNotice({
+          type: "error",
+          message: data.error || "Unable to accept vendor submission.",
+        });
       }
-    } catch (err) {
-      console.error("Status update error:", err);
+    } catch (_) {
+      setActionNotice({ type: "error", message: "Network error accepting vendor submission." });
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
+
+  const handleDeclineVendor = async (id, reason) => {
+    setUpdatingStatus(true);
+    setActionNotice(null);
+    try {
+      const res = await fetch("/api/vendor-submissions", {
+        method: "PUT",
+        headers: getAuthHeaders(),
+        credentials: "include",
+        body: JSON.stringify({ id, action: "decline", reason }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (data.submission) {
+          setVendorSubmissions((prev) =>
+            prev.map((item) => (item.id === id ? { ...item, ...data.submission } : item))
+          );
+          setSelectedVendor((prev) =>
+            prev && prev.id === id ? { ...prev, ...data.submission } : prev
+          );
+        }
+        setActionNotice({
+          type: "success",
+          message: data.message || "Vendor submission declined.",
+        });
+        setRefreshKey((k) => k + 1);
+      } else {
+        setActionNotice({
+          type: "error",
+          message: data.error || "Unable to decline vendor submission.",
+        });
+      }
+    } catch (_) {
+      setActionNotice({ type: "error", message: "Network error declining vendor submission." });
     } finally {
       setUpdatingStatus(false);
     }
@@ -386,7 +474,7 @@ export default function AdminPage() {
         credentials: "include",
         body: JSON.stringify(body)
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
         setBrandRequests(prev =>
           prev.map(item =>
@@ -406,9 +494,14 @@ export default function AdminPage() {
             ...(adminNotes !== undefined ? { admin_notes: adminNotes } : {})
           }));
         }
+        setActionNotice({ type: "success", message: "Brand request updated." });
+        setRefreshKey(k => k + 1);
+      } else {
+        setActionNotice({ type: "error", message: data.error || "Failed to update brand request." });
       }
     } catch (err) {
       console.error("Brand status update error:", err);
+      setActionNotice({ type: "error", message: "Network error updating brand request." });
     } finally {
       setUpdatingBrandStatus(false);
     }
@@ -465,18 +558,138 @@ export default function AdminPage() {
 
   // Publish listing moderator action
   const handlePublishListing = async (listingId) => {
+    setReviewBusy(true);
+    setActionNotice(null);
     try {
       const res = await fetch("/api/admin", {
         method: "POST",
         headers: getAuthHeaders(),
         credentials: "include",
-        body: JSON.stringify({ action: "publish-listing", id: listingId })
+        body: JSON.stringify({ action: "publish-listing", id: listingId }),
       });
-      if (res.ok) {
-        setRefreshKey(k => k + 1);
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (data.listing && selectedReviewListing?.id === listingId) {
+          setSelectedReviewListing(data.listing);
+        }
+        setActionNotice({
+          type: "success",
+          message: data.message || "Listing approved and published live to Marketplace.",
+        });
+        setRefreshKey((k) => k + 1);
+      } else {
+        setActionNotice({ type: "error", message: data.error || "Failed to publish listing." });
       }
     } catch (err) {
-      console.error(err);
+      setActionNotice({ type: "error", message: "Network error publishing listing." });
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  // Mark Under Review / Request Changes / Update Details
+  const handleMarkUnderReview = async (listingId) => {
+    setReviewBusy(true);
+    setActionNotice(null);
+    try {
+      const res = await fetch("/api/admin", {
+        method: "POST",
+        headers: getAuthHeaders(),
+        credentials: "include",
+        body: JSON.stringify({ action: "review-listing", id: listingId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (data.listing && selectedReviewListing?.id === listingId) {
+          setSelectedReviewListing(data.listing);
+        }
+        setActionNotice({ type: "success", message: "Listing marked Under Review." });
+        setRefreshKey((k) => k + 1);
+      } else {
+        setActionNotice({ type: "error", message: data.error || "Unable to update listing status." });
+      }
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  const handleRequestListingChanges = async (listingId, reason, requestedFields = []) => {
+    setReviewBusy(true);
+    setActionNotice(null);
+    try {
+      const res = await fetch("/api/admin", {
+        method: "POST",
+        headers: getAuthHeaders(),
+        credentials: "include",
+        body: JSON.stringify({
+          action: "request-changes-listing",
+          id: listingId,
+          reason,
+          requestedFields,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (data.listing && selectedReviewListing?.id === listingId) {
+          setSelectedReviewListing(data.listing);
+        }
+        setActionNotice({ type: "warning", message: "Changes requested on vendor listing." });
+        setRefreshKey((k) => k + 1);
+      } else {
+        setActionNotice({ type: "error", message: data.error || "Unable to request changes." });
+      }
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  const handleSaveListingDetails = async (listingId, updates) => {
+    setReviewBusy(true);
+    setActionNotice(null);
+    try {
+      const res = await fetch("/api/admin", {
+        method: "POST",
+        headers: getAuthHeaders(),
+        credentials: "include",
+        body: JSON.stringify({ action: "update-listing-details", id: listingId, updates }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (data.listing && selectedReviewListing?.id === listingId) {
+          setSelectedReviewListing(data.listing);
+        }
+        setActionNotice({ type: "success", message: "Listing details updated." });
+        setRefreshKey((k) => k + 1);
+      } else {
+        setActionNotice({ type: "error", message: data.error || "Unable to update listing details." });
+      }
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  const handleRejectListingWithReason = async (listingId, reason) => {
+    setReviewBusy(true);
+    setActionNotice(null);
+    try {
+      const res = await fetch("/api/admin", {
+        method: "POST",
+        headers: getAuthHeaders(),
+        credentials: "include",
+        body: JSON.stringify({ action: "reject-listing", id: listingId, reason }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (data.listing && selectedReviewListing?.id === listingId) {
+          setSelectedReviewListing(data.listing);
+        }
+        setActionNotice({ type: "success", message: "Listing marked as rejected." });
+        setRefreshKey((k) => k + 1);
+      } else {
+        setActionNotice({ type: "error", message: data.error || "Unable to reject listing." });
+      }
+    } finally {
+      setReviewBusy(false);
     }
   };
 
@@ -569,46 +782,124 @@ export default function AdminPage() {
     }
   };
 
-  // Filtered vendor submissions
-  const filteredVendors = vendorSubmissions.filter((item) => {
-    const matchesSearch =
-      !vendorSearch.trim() ||
-      (item.name && item.name.toLowerCase().includes(vendorSearch.toLowerCase())) ||
-      (item.business_name && item.business_name.toLowerCase().includes(vendorSearch.toLowerCase())) ||
-      (item.phone && item.phone.includes(vendorSearch)) ||
-      (item.email && item.email.toLowerCase().includes(vendorSearch.toLowerCase()));
+  // Filtered, sorted & paginated vendor submissions
+  const filteredVendors = vendorSubmissions
+    .filter((item) => {
+      const matchesSearch =
+        !vendorSearch.trim() ||
+        (item.name && item.name.toLowerCase().includes(vendorSearch.toLowerCase())) ||
+        (item.business_name && item.business_name.toLowerCase().includes(vendorSearch.toLowerCase())) ||
+        (item.phone && item.phone.includes(vendorSearch)) ||
+        (item.email && item.email.toLowerCase().includes(vendorSearch.toLowerCase())) ||
+        (item.location && item.location.toLowerCase().includes(vendorSearch.toLowerCase()));
 
-    const matchesMediaType =
-      vendorMediaTypeFilter === "all" ||
-      (item.media_type && item.media_type.toLowerCase() === vendorMediaTypeFilter.toLowerCase());
+      const matchesMediaType =
+        vendorMediaTypeFilter === "all" ||
+        (item.media_type && item.media_type.toLowerCase() === vendorMediaTypeFilter.toLowerCase()) ||
+        (item.media_category && item.media_category.toLowerCase() === vendorMediaTypeFilter.toLowerCase());
 
-    const matchesStatus =
-      vendorStatusFilter === "all" ||
-      (item.status && item.status.toLowerCase() === vendorStatusFilter.toLowerCase());
+      const matchesStatus =
+        vendorStatusFilter === "all" ||
+        (item.status && item.status.toLowerCase() === vendorStatusFilter.toLowerCase());
 
-    return matchesSearch && matchesMediaType && matchesStatus;
-  });
+      return matchesSearch && matchesMediaType && matchesStatus;
+    })
+    .sort((a, b) => {
+      if (vendorSortBy === "oldest") {
+        return new Date(a.created_at || 0) - new Date(b.created_at || 0);
+      }
+      if (vendorSortBy === "name") {
+        return String(a.business_name || a.name || "").localeCompare(String(b.business_name || b.name || ""));
+      }
+      if (vendorSortBy === "status") {
+        return String(a.status || "").localeCompare(String(b.status || ""));
+      }
+      return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+    });
 
-  // Filtered brand requests
-  const filteredBrandRequests = brandRequests.filter((item) => {
-    const matchesSearch =
-      !brandSearch.trim() ||
-      (item.name && item.name.toLowerCase().includes(brandSearch.toLowerCase())) ||
-      (item.company_name && item.company_name.toLowerCase().includes(brandSearch.toLowerCase())) ||
-      (item.phone && item.phone.includes(brandSearch)) ||
-      (item.email && item.email.toLowerCase().includes(brandSearch.toLowerCase())) ||
-      (item.media_channel && item.media_channel.toLowerCase().includes(brandSearch.toLowerCase()));
+  const vendorTotalPages = Math.max(1, Math.ceil(filteredVendors.length / PAGE_SIZE));
+  const safeVendorPage = Math.min(vendorPage, vendorTotalPages);
+  const paginatedVendors = filteredVendors.slice(
+    (safeVendorPage - 1) * PAGE_SIZE,
+    safeVendorPage * PAGE_SIZE
+  );
 
-    const matchesChannel =
-      brandChannelFilter === "all" ||
-      (item.media_channel && item.media_channel.toLowerCase() === brandChannelFilter.toLowerCase());
+  // Filtered, sorted & paginated brand requests
+  const filteredBrandRequests = brandRequests
+    .filter((item) => {
+      const matchesSearch =
+        !brandSearch.trim() ||
+        (item.name && item.name.toLowerCase().includes(brandSearch.toLowerCase())) ||
+        (item.company_name && item.company_name.toLowerCase().includes(brandSearch.toLowerCase())) ||
+        (item.phone && item.phone.includes(brandSearch)) ||
+        (item.email && item.email.toLowerCase().includes(brandSearch.toLowerCase())) ||
+        (item.media_channel && item.media_channel.toLowerCase().includes(brandSearch.toLowerCase()));
 
-    const matchesStatus =
-      brandStatusFilter === "all" ||
-      (item.status && item.status.toLowerCase() === brandStatusFilter.toLowerCase());
+      const matchesChannel =
+        brandChannelFilter === "all" ||
+        (item.media_channel && item.media_channel.toLowerCase() === brandChannelFilter.toLowerCase());
 
-    return matchesSearch && matchesChannel && matchesStatus;
-  });
+      const matchesStatus =
+        brandStatusFilter === "all" ||
+        (item.status && item.status.toLowerCase() === brandStatusFilter.toLowerCase());
+
+      return matchesSearch && matchesChannel && matchesStatus;
+    })
+    .sort((a, b) => {
+      if (brandSortBy === "oldest") {
+        return new Date(a.created_at || 0) - new Date(b.created_at || 0);
+      }
+      if (brandSortBy === "company") {
+        return String(a.company_name || a.name || "").localeCompare(String(b.company_name || b.name || ""));
+      }
+      if (brandSortBy === "status") {
+        return String(a.status || "").localeCompare(String(b.status || ""));
+      }
+      return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+    });
+
+  const brandTotalPages = Math.max(1, Math.ceil(filteredBrandRequests.length / PAGE_SIZE));
+  const safeBrandPage = Math.min(brandPage, brandTotalPages);
+  const paginatedBrandRequests = filteredBrandRequests.slice(
+    (safeBrandPage - 1) * PAGE_SIZE,
+    safeBrandPage * PAGE_SIZE
+  );
+
+  // Vendor & Media Owner Listing Review Queue
+  const pendingReviewListings = listings.filter((l) =>
+    ["submitted", "under_review", "changes_requested", "resubmitted"].includes(
+      String(l.state || "").toLowerCase()
+    )
+  );
+  const filteredReviewListings = listings
+    .filter((l) => {
+      const state = String(l.state || "").toLowerCase();
+      if (reviewStateFilter === "pending") {
+        return ["submitted", "under_review", "changes_requested", "resubmitted"].includes(state);
+      }
+      if (reviewStateFilter === "new_submissions") {
+        return ["submitted", "under_review"].includes(state);
+      }
+      if (reviewStateFilter !== "all" && state !== reviewStateFilter) {
+        return false;
+      }
+      if (!reviewSearch.trim()) return true;
+      const q = reviewSearch.toLowerCase();
+      return (
+        String(l.title || "").toLowerCase().includes(q) ||
+        String(l.owner_company || "").toLowerCase().includes(q) ||
+        String(l.media_type || "").toLowerCase().includes(q) ||
+        String(l.id || "").toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0));
+
+  const reviewTotalPages = Math.max(1, Math.ceil(filteredReviewListings.length / PAGE_SIZE));
+  const safeReviewPage = Math.min(reviewPage, reviewTotalPages);
+  const paginatedReviewListings = filteredReviewListings.slice(
+    (safeReviewPage - 1) * PAGE_SIZE,
+    safeReviewPage * PAGE_SIZE
+  );
 
   if (authLoading) {
     return (
@@ -628,14 +919,17 @@ export default function AdminPage() {
   // Helper for status badge style
   const getVendorStatusBadge = (status) => {
     const s = (status || "new").toLowerCase();
-    if (s === "approved" || s === "contacted") {
+    if (["approved", "accepted", "confirmed", "contacted"].includes(s)) {
       return "bg-emerald-500/10 text-emerald-400 border border-emerald-500/30";
     }
-    if (s === "in review" || s === "pending") {
+    if (["onboarding sent", "proposal shared"].includes(s)) {
+      return "bg-indigo-500/15 text-indigo-300 border border-indigo-500/30";
+    }
+    if (["listing submitted", "in review", "pending"].includes(s)) {
       return "bg-amber-500/10 text-amber-400 border border-amber-500/30";
     }
-    if (s === "rejected" || s === "archived") {
-      return "bg-slate-500/20 text-slate-400 border border-slate-700";
+    if (["declined", "rejected", "archived"].includes(s)) {
+      return "bg-red-500/10 text-red-300 border border-red-500/30";
     }
     return "bg-blue-500/10 text-blue-400 border border-blue-500/30";
   };
@@ -707,11 +1001,91 @@ export default function AdminPage() {
           </div>
         </div>
 
+        {/* Executive Submissions Overview Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab("brand_requests")}
+            className="text-left p-4 rounded-xl bg-[var(--surface-raised)]/50 border border-[var(--border-default)] hover:border-[#FF5A1F]/60 transition-colors cursor-pointer"
+          >
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Brand Requests
+            </span>
+            <p className="text-2xl font-black text-white mt-1">{brandRequests.length}</p>
+            <span className="text-[11px] text-[#FF5A1F] font-semibold">
+              {brandRequests.filter((r) => String(r.status || "").toLowerCase() === "new").length} awaiting triage
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("vendors")}
+            className="text-left p-4 rounded-xl bg-[var(--surface-raised)]/50 border border-[var(--border-default)] hover:border-[#FF5A1F]/60 transition-colors cursor-pointer"
+          >
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Vendor Applications
+            </span>
+            <p className="text-2xl font-black text-white mt-1">{vendorSubmissions.length}</p>
+            <span className="text-[11px] text-amber-300 font-semibold">
+              {vendorSubmissions.filter((v) => String(v.status || "").toLowerCase() === "new").length} pending review
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("listing_review")}
+            className="text-left p-4 rounded-xl bg-[var(--surface-raised)]/50 border border-[var(--border-default)] hover:border-[#FF5A1F]/60 transition-colors cursor-pointer"
+          >
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Listing Review Queue
+            </span>
+            <p className="text-2xl font-black text-white mt-1">{pendingReviewListings.length}</p>
+            <span className="text-[11px] text-emerald-300 font-semibold">
+              {listings.filter((l) => l.state === "published").length} published live
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("enquiries")}
+            className="text-left p-4 rounded-xl bg-[var(--surface-raised)]/50 border border-[var(--border-default)] hover:border-[#FF5A1F]/60 transition-colors cursor-pointer"
+          >
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Campaign Enquiries
+            </span>
+            <p className="text-2xl font-black text-white mt-1">{enquiries.length}</p>
+            <span className="text-[11px] text-slate-400 font-semibold">Pipeline & quotes</span>
+          </button>
+        </div>
+
+        {actionNotice && (
+          <div
+            role="status"
+            className={`px-4 py-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-3 ${
+              actionNotice.type === "error"
+                ? "bg-red-500/10 border-red-500/30 text-red-200"
+                : actionNotice.type === "warning"
+                ? "bg-amber-500/10 border-amber-500/30 text-amber-200"
+                : "bg-emerald-500/10 border-emerald-500/30 text-emerald-200"
+            }`}
+          >
+            <span>{actionNotice.message}</span>
+            <button
+              type="button"
+              onClick={() => setActionNotice(null)}
+              className="text-xs underline hover:text-white cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Navigation Tab selectors */}
         <div className="flex flex-wrap gap-1 p-1 bg-[var(--surface-raised)]/80 rounded-xl border border-[var(--border-default)] w-fit">
           {[
-            { id: "brand_requests", label: "Brand Requests", count: brandRequests.length },
             { id: "vendors", label: "Vendor Submissions", count: vendorSubmissions.length },
+            { id: "brand_requests", label: "Brand Requests", count: brandRequests.length },
+            { id: "listing_review", label: "Vendor Listing Review", count: pendingReviewListings.length },
             { id: "enquiries", label: "Campaign Pipeline", count: enquiries.length },
             { id: "moderation", label: "Supply Moderation", count: listings.length },
             { id: "seeder", label: "CSV Seeder" },
@@ -768,12 +1142,15 @@ export default function AdminPage() {
             {/* Filter and Search Bar */}
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 p-3 bg-[var(--surface-raised)]/60 rounded-xl border border-[var(--border-default)]">
               {/* Search Bar */}
-              <div className="md:col-span-6 relative">
+              <div className="md:col-span-5 relative">
                 <MdiIcon name="magnify" className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-base" />
                 <input
                   type="text"
                   value={brandSearch}
-                  onChange={(e) => setBrandSearch(e.target.value)}
+                  onChange={(e) => {
+                    setBrandSearch(e.target.value);
+                    setBrandPage(1);
+                  }}
                   placeholder="Search by name, company, phone, email, channel..."
                   className="w-full h-9 pl-9 pr-3 rounded-lg border border-[var(--border-default)] bg-[#0B1E3B]/80 text-white placeholder-slate-500 text-xs font-semibold focus:outline-none focus:border-[var(--action-primary)]"
                 />
@@ -783,7 +1160,10 @@ export default function AdminPage() {
               <div className="md:col-span-3">
                 <select
                   value={brandChannelFilter}
-                  onChange={(e) => setBrandChannelFilter(e.target.value)}
+                  onChange={(e) => {
+                    setBrandChannelFilter(e.target.value);
+                    setBrandPage(1);
+                  }}
                   className="w-full h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[#0B1E3B]/80 text-white text-xs font-semibold focus:outline-none focus:border-[var(--action-primary)] cursor-pointer"
                 >
                   <option value="all">All Media Channels</option>
@@ -801,18 +1181,40 @@ export default function AdminPage() {
               </div>
 
               {/* Status Filter */}
-              <div className="md:col-span-3">
+              <div className="md:col-span-2">
                 <select
                   value={brandStatusFilter}
-                  onChange={(e) => setBrandStatusFilter(e.target.value)}
+                  onChange={(e) => {
+                    setBrandStatusFilter(e.target.value);
+                    setBrandPage(1);
+                  }}
                   className="w-full h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[#0B1E3B]/80 text-white text-xs font-semibold focus:outline-none focus:border-[var(--action-primary)] cursor-pointer"
                 >
                   <option value="all">All Statuses</option>
                   <option value="New">New</option>
                   <option value="Contacted">Contacted</option>
+                  <option value="Proposal Shared">Proposal Shared</option>
                   <option value="In Review">In Review</option>
                   <option value="Approved">Approved</option>
+                  <option value="Confirmed">Confirmed</option>
                   <option value="Archived">Archived</option>
+                </select>
+              </div>
+
+              {/* Sort */}
+              <div className="md:col-span-2">
+                <select
+                  value={brandSortBy}
+                  onChange={(e) => {
+                    setBrandSortBy(e.target.value);
+                    setBrandPage(1);
+                  }}
+                  className="w-full h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[#0B1E3B]/80 text-white text-xs font-semibold focus:outline-none focus:border-[var(--action-primary)] cursor-pointer"
+                >
+                  <option value="newest">Newest First</option>
+                  <option value="oldest">Oldest First</option>
+                  <option value="company">Brand A–Z</option>
+                  <option value="status">Status</option>
                 </select>
               </div>
             </div>
@@ -862,7 +1264,7 @@ export default function AdminPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-default)] font-medium text-[var(--text-secondary)]">
-                      {filteredBrandRequests.map((req) => {
+                      {paginatedBrandRequests.map((req) => {
                         const details = req.request_details || {};
                         const industry = details.industry || "";
                         const audiences = Array.isArray(details.target_audiences)
@@ -959,6 +1361,31 @@ export default function AdminPage() {
                     </tbody>
                   </table>
                 </div>
+                {brandTotalPages > 1 && (
+                  <div className="flex items-center justify-between px-5 py-3 border-t border-[var(--border-default)] bg-[#0B1E3B]/70 text-xs text-slate-300">
+                    <span>
+                      Page {safeBrandPage} of {brandTotalPages} ({filteredBrandRequests.length} requests)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={safeBrandPage <= 1}
+                        onClick={() => setBrandPage((p) => Math.max(1, p - 1))}
+                        className="px-3 py-1 rounded border border-[var(--border-default)] disabled:opacity-40 cursor-pointer"
+                      >
+                        Prev
+                      </button>
+                      <button
+                        type="button"
+                        disabled={safeBrandPage >= brandTotalPages}
+                        onClick={() => setBrandPage((p) => Math.min(brandTotalPages, p + 1))}
+                        className="px-3 py-1 rounded border border-[var(--border-default)] disabled:opacity-40 cursor-pointer"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -995,17 +1422,17 @@ export default function AdminPage() {
                     </button>
                   </div>
 
+                  {/* Direct Contact Details & Actions */}
+                  <AdminContactBlock
+                    name={selectedBrandRequest.name}
+                    email={selectedBrandRequest.email}
+                    phone={selectedBrandRequest.phone}
+                    company={selectedBrandRequest.company_name || selectedBrandRequest.company}
+                    companyLabel="Company / Organisation"
+                  />
+
                   {/* Modal Details Grid */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                    <div className="p-3.5 rounded-xl bg-[#0B1E3B]/80 border border-[var(--border-default)] space-y-1">
-                      <span className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block">
-                        Company / Organisation
-                      </span>
-                      <p className="text-sm font-bold text-white">
-                        {selectedBrandRequest.company_name || selectedBrandRequest.company || "—"}
-                      </p>
-                    </div>
-
                     <div className="p-3.5 rounded-xl bg-[#0B1E3B]/80 border border-[var(--border-default)] space-y-1">
                       <span className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block">
                         Media Channel
@@ -1017,39 +1444,13 @@ export default function AdminPage() {
 
                     <div className="p-3.5 rounded-xl bg-[#0B1E3B]/80 border border-[var(--border-default)] space-y-1">
                       <span className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block">
-                        Phone Number
-                      </span>
-                      <a
-                        href={`tel:${selectedBrandRequest.phone}`}
-                        className="text-sm font-mono font-bold text-white hover:text-[var(--action-primary)] transition-colors flex items-center gap-1.5"
-                      >
-                        <MdiIcon name="phone-outline" />
-                        <span>{selectedBrandRequest.phone || "—"}</span>
-                      </a>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-[#0B1E3B]/80 border border-[var(--border-default)] space-y-1">
-                      <span className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block">
-                        Work / Personal Email
-                      </span>
-                      <a
-                        href={`mailto:${selectedBrandRequest.email}`}
-                        className="text-sm font-mono font-bold text-white hover:text-[var(--action-primary)] transition-colors flex items-center gap-1.5 truncate"
-                      >
-                        <MdiIcon name="email-outline" />
-                        <span className="truncate">{selectedBrandRequest.email || "—"}</span>
-                      </a>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-[#0B1E3B]/80 border border-[var(--border-default)] space-y-1 md:col-span-2">
-                      <span className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block">
                         Submission Timestamp
                       </span>
                       <p className="font-mono text-xs text-slate-300">
                         {selectedBrandRequest.created_at
                           ? new Date(selectedBrandRequest.created_at).toLocaleString("en-US", {
-                              dateStyle: "full",
-                              timeStyle: "medium"
+                              dateStyle: "medium",
+                              timeStyle: "short"
                             })
                           : "—"}
                       </p>
@@ -1114,7 +1515,7 @@ export default function AdminPage() {
                       Update Request Status
                     </label>
                     <div className="flex flex-wrap gap-2">
-                      {["New", "Contacted", "In Review", "Approved", "Archived"].map((st) => (
+                      {["New", "Contacted", "Proposal Shared", "In Review", "Approved", "Confirmed", "Archived"].map((st) => (
                         <button
                           key={st}
                           disabled={updatingBrandStatus}
@@ -1181,13 +1582,16 @@ export default function AdminPage() {
             {/* Filter and Search Bar */}
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 p-3 bg-[var(--surface-raised)]/60 rounded-xl border border-[var(--border-default)]">
               {/* Search Bar */}
-              <div className="md:col-span-6 relative">
+              <div className="md:col-span-5 relative">
                 <MdiIcon name="magnify" className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-base" />
                 <input
                   type="text"
                   value={vendorSearch}
-                  onChange={(e) => setVendorSearch(e.target.value)}
-                  placeholder="Search by name, business, phone, email..."
+                  onChange={(e) => {
+                    setVendorSearch(e.target.value);
+                    setVendorPage(1);
+                  }}
+                  placeholder="Search by name, business, phone, email, city..."
                   className="w-full h-9 pl-9 pr-3 rounded-lg border border-[var(--border-default)] bg-[#0B1E3B]/80 text-white placeholder-slate-500 text-xs font-semibold focus:outline-none focus:border-[var(--action-primary)]"
                 />
               </div>
@@ -1196,7 +1600,10 @@ export default function AdminPage() {
               <div className="md:col-span-3">
                 <select
                   value={vendorMediaTypeFilter}
-                  onChange={(e) => setVendorMediaTypeFilter(e.target.value)}
+                  onChange={(e) => {
+                    setVendorMediaTypeFilter(e.target.value);
+                    setVendorPage(1);
+                  }}
                   className="w-full h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[#0B1E3B]/80 text-white text-xs font-semibold focus:outline-none focus:border-[var(--action-primary)] cursor-pointer"
                 >
                   <option value="all">All Media Types</option>
@@ -1214,18 +1621,42 @@ export default function AdminPage() {
               </div>
 
               {/* Status Filter */}
-              <div className="md:col-span-3">
+              <div className="md:col-span-2">
                 <select
                   value={vendorStatusFilter}
-                  onChange={(e) => setVendorStatusFilter(e.target.value)}
+                  onChange={(e) => {
+                    setVendorStatusFilter(e.target.value);
+                    setVendorPage(1);
+                  }}
                   className="w-full h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[#0B1E3B]/80 text-white text-xs font-semibold focus:outline-none focus:border-[var(--action-primary)] cursor-pointer"
                 >
                   <option value="all">All Statuses</option>
                   <option value="New">New</option>
                   <option value="Contacted">Contacted</option>
                   <option value="In Review">In Review</option>
+                  <option value="Accepted">Accepted</option>
+                  <option value="Onboarding Sent">Onboarding Sent</option>
+                  <option value="Listing Submitted">Listing Submitted</option>
                   <option value="Approved">Approved</option>
+                  <option value="Declined">Declined</option>
                   <option value="Archived">Archived</option>
+                </select>
+              </div>
+
+              {/* Sort */}
+              <div className="md:col-span-2">
+                <select
+                  value={vendorSortBy}
+                  onChange={(e) => {
+                    setVendorSortBy(e.target.value);
+                    setVendorPage(1);
+                  }}
+                  className="w-full h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[#0B1E3B]/80 text-white text-xs font-semibold focus:outline-none focus:border-[var(--action-primary)] cursor-pointer"
+                >
+                  <option value="newest">Newest First</option>
+                  <option value="oldest">Oldest First</option>
+                  <option value="name">Business A–Z</option>
+                  <option value="status">Status</option>
                 </select>
               </div>
             </div>
@@ -1265,16 +1696,16 @@ export default function AdminPage() {
                       <tr>
                         <th className="px-5 py-3.5">Name</th>
                         <th className="px-5 py-3.5">Business / Brand</th>
-                        <th className="px-5 py-3.5">Phone</th>
-                        <th className="px-5 py-3.5">Work Email</th>
-                        <th className="px-5 py-3.5">Media Type</th>
-                        <th className="px-5 py-3.5">Submitted Date</th>
-                        <th className="px-5 py-3.5">Status</th>
+                        <th className="px-5 py-3.5">Contact</th>
+                        <th className="px-5 py-3.5">Media Category</th>
+                        <th className="px-5 py-3.5">Location</th>
+                        <th className="px-5 py-3.5">Submitted</th>
+                        <th className="px-5 py-3.5">Status / Email</th>
                         <th className="px-5 py-3.5 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-default)] font-medium text-[var(--text-secondary)]">
-                      {filteredVendors.map((vendor) => (
+                      {paginatedVendors.map((vendor) => (
                         <tr
                           key={vendor.id}
                           className="hover:bg-white/[0.04] transition-colors cursor-pointer group"
@@ -1292,15 +1723,16 @@ export default function AdminPage() {
                             {vendor.business_name || vendor.company || "—"}
                           </td>
                           <td className="px-5 py-4 font-mono text-xs whitespace-nowrap text-slate-300">
-                            {vendor.phone || "—"}
-                          </td>
-                          <td className="px-5 py-4 font-mono text-xs whitespace-nowrap text-slate-300">
-                            {vendor.email || "—"}
+                            <div>{vendor.email || "—"}</div>
+                            <div className="text-[10px] text-slate-400">{vendor.phone || "—"}</div>
                           </td>
                           <td className="px-5 py-4 whitespace-nowrap">
                             <span className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-[#0B1E3B] border border-[var(--border-default)] text-slate-200">
-                              {vendor.media_type || "OOH"}
+                              {vendor.media_category || vendor.media_type || "OOH"}
                             </span>
+                          </td>
+                          <td className="px-5 py-4 text-xs text-slate-300 whitespace-nowrap">
+                            {vendor.location || "—"}
                           </td>
                           <td className="px-5 py-4 font-mono text-[11px] whitespace-nowrap text-slate-400">
                             {vendor.created_at
@@ -1314,18 +1746,31 @@ export default function AdminPage() {
                               : "—"}
                           </td>
                           <td className="px-5 py-4 whitespace-nowrap">
-                            <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${getVendorStatusBadge(vendor.status)}`}>
-                              {vendor.status || "New"}
-                            </span>
+                            <div className="flex flex-col gap-1 items-start">
+                              <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${getVendorStatusBadge(vendor.status)}`}>
+                                {vendor.status || "New"}
+                              </span>
+                              {vendor.email_delivery_status && vendor.email_delivery_status !== "not_sent" && (
+                                <span
+                                  className={`text-[9px] font-mono ${
+                                    vendor.email_delivery_status === "sent"
+                                      ? "text-emerald-300"
+                                      : "text-red-300"
+                                  }`}
+                                >
+                                  email: {vendor.email_delivery_status}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-5 py-4 text-right whitespace-nowrap">
                             <div className="flex items-center justify-end gap-2" onClick={(e) => e.stopPropagation()}>
                               <button
                                 onClick={() => setSelectedVendor(vendor)}
-                                className="p-1.5 rounded hover:bg-white/10 text-slate-300 hover:text-white transition-colors cursor-pointer"
-                                title="Inspect Details"
+                                className="px-2.5 py-1 rounded bg-white/5 hover:bg-white/10 text-slate-200 text-[11px] font-semibold transition-colors cursor-pointer"
+                                title="Review & Manage Vendor"
                               >
-                                <MdiIcon name="eye-outline" className="text-base" />
+                                Review
                               </button>
                               <button
                                 onClick={() => handleDeleteVendor(vendor.id)}
@@ -1341,143 +1786,203 @@ export default function AdminPage() {
                     </tbody>
                   </table>
                 </div>
+                {vendorTotalPages > 1 && (
+                  <div className="flex items-center justify-between px-5 py-3 border-t border-[var(--border-default)] bg-[#0B1E3B]/70 text-xs text-slate-300">
+                    <span>
+                      Page {safeVendorPage} of {vendorTotalPages} ({filteredVendors.length} submissions)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={safeVendorPage <= 1}
+                        onClick={() => setVendorPage((p) => Math.max(1, p - 1))}
+                        className="px-3 py-1 rounded border border-[var(--border-default)] disabled:opacity-40 cursor-pointer"
+                      >
+                        Prev
+                      </button>
+                      <button
+                        type="button"
+                        disabled={safeVendorPage >= vendorTotalPages}
+                        onClick={() => setVendorPage((p) => Math.min(vendorTotalPages, p + 1))}
+                        className="px-3 py-1 rounded border border-[var(--border-default)] disabled:opacity-40 cursor-pointer"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
-            {/* Vendor Submission Detail Modal */}
-            {selectedVendor && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B1E3B]/80 backdrop-blur-md animate-fade-in no-print">
-                <div
-                  className="fixed inset-0"
-                  onClick={() => setSelectedVendor(null)}
-                ></div>
+            {/* Vendor Submission Detail & Decision Modal */}
+            <VendorSubmissionDetailModal
+              key={selectedVendor?.id || "closed-vendor"}
+              vendor={selectedVendor}
+              busy={updatingStatus}
+              getStatusBadge={getVendorStatusBadge}
+              onClose={() => setSelectedVendor(null)}
+              onAccept={handleAcceptVendor}
+              onResend={(id, notes) => handleAcceptVendor(id, notes, true)}
+              onDecline={handleDeclineVendor}
+              onStatusChange={handleUpdateVendorStatus}
+              onDelete={handleDeleteVendor}
+              onJumpToListing={(listingId) => {
+                const match = listings.find((l) => l.id === listingId);
+                setSelectedVendor(null);
+                setActiveTab("listing_review");
+                if (match) {
+                  setSelectedReviewListing(match);
+                }
+              }}
+            />
+          </div>
+        )}
 
-                <div className="relative w-full max-w-xl bg-[#0F2445] rounded-2xl border border-[var(--border-default)] shadow-2xl p-6 md:p-8 space-y-6 z-10 animate-scale-up text-left">
-                  {/* Modal Header */}
-                  <div className="flex justify-between items-start border-b border-[var(--border-default)] pb-4">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-[var(--action-primary)]">
-                          SUBMISSION ID: {selectedVendor.id}
-                        </span>
-                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase ${getVendorStatusBadge(selectedVendor.status)}`}>
-                          {selectedVendor.status || "New"}
-                        </span>
-                      </div>
-                      <h3 className="text-xl font-bold text-white font-display mt-1">
-                        {selectedVendor.name}
-                      </h3>
-                    </div>
+        {/* ========================================================================= */}
+        {/* 1B. VENDOR LISTING REVIEW & APPROVAL TAB */}
+        {/* ========================================================================= */}
+        {activeTab === "listing_review" && (
+          <div className="space-y-6 w-full">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-white font-display flex items-center gap-2">
+                  <MdiIcon name="clipboard-check-outline" className="text-[var(--action-primary)]" />
+                  <span>VENDOR ONBOARDING LISTING REVIEW</span>
+                </h2>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  Inspect completed vendor media submissions, request changes, edit details, and publish live to Marketplace.
+                </p>
+              </div>
+              <ShinyButton
+                onClick={() => setRefreshKey((k) => k + 1)}
+                className="px-4 py-1.5 text-xs font-bold"
+              >
+                <MdiIcon name="refresh" className="mr-1.5" />
+                Refresh Queue
+              </ShinyButton>
+            </div>
 
-                    <button
-                      onClick={() => setSelectedVendor(null)}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-                    >
-                      <MdiIcon name="close" className="text-xl" />
-                    </button>
-                  </div>
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 p-3 bg-[var(--surface-raised)]/60 rounded-xl border border-[var(--border-default)]">
+              <div className="md:col-span-7 relative">
+                <MdiIcon name="magnify" className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-base" />
+                <input
+                  type="text"
+                  value={reviewSearch}
+                  onChange={(e) => {
+                    setReviewSearch(e.target.value);
+                    setReviewPage(1);
+                  }}
+                  placeholder="Search by listing title, company, category, ID..."
+                  className="w-full h-9 pl-9 pr-3 rounded-lg border border-[var(--border-default)] bg-[#0B1E3B]/80 text-white placeholder-slate-500 text-xs font-semibold focus:outline-none focus:border-[var(--action-primary)]"
+                />
+              </div>
+              <div className="md:col-span-5">
+                <select
+                  value={reviewStateFilter}
+                  onChange={(e) => {
+                    setReviewStateFilter(e.target.value);
+                    setReviewPage(1);
+                  }}
+                  className="w-full h-9 px-3 rounded-lg border border-[var(--border-default)] bg-[#0B1E3B]/80 text-white text-xs font-semibold focus:outline-none focus:border-[var(--action-primary)] cursor-pointer"
+                >
+                  <option value="pending">All Pending Action (New / Awaiting Info / Resubmitted)</option>
+                  <option value="new_submissions">New Submissions (Submitted / Under Review)</option>
+                  <option value="changes_requested">Awaiting Media Owner Information</option>
+                  <option value="resubmitted">Resubmitted / Awaiting Final Review</option>
+                  <option value="published">Published Live</option>
+                  <option value="rejected">Rejected</option>
+                  <option value="all">All Listings</option>
+                </select>
+              </div>
+            </div>
 
-                  {/* Modal Details Grid */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                    <div className="p-3.5 rounded-xl bg-[#0B1E3B]/80 border border-[var(--border-default)] space-y-1">
-                      <span className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block">
-                        Business / Brand Name
-                      </span>
-                      <p className="text-sm font-bold text-white">
-                        {selectedVendor.business_name || selectedVendor.company || "—"}
-                      </p>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-[#0B1E3B]/80 border border-[var(--border-default)] space-y-1">
-                      <span className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block">
-                        Media Inventory Type
-                      </span>
-                      <p className="text-sm font-bold text-[var(--action-primary)]">
-                        {selectedVendor.media_type || "OOH"}
-                      </p>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-[#0B1E3B]/80 border border-[var(--border-default)] space-y-1">
-                      <span className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block">
-                        Phone Number
-                      </span>
-                      <a
-                        href={`tel:${selectedVendor.phone}`}
-                        className="text-sm font-mono font-bold text-white hover:text-[var(--action-primary)] transition-colors flex items-center gap-1.5"
-                      >
-                        <MdiIcon name="phone-outline" />
-                        <span>{selectedVendor.phone || "—"}</span>
-                      </a>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-[#0B1E3B]/80 border border-[var(--border-default)] space-y-1">
-                      <span className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block">
-                        Work Email
-                      </span>
-                      <a
-                        href={`mailto:${selectedVendor.email}`}
-                        className="text-sm font-mono font-bold text-white hover:text-[var(--action-primary)] transition-colors flex items-center gap-1.5 truncate"
-                      >
-                        <MdiIcon name="email-outline" />
-                        <span className="truncate">{selectedVendor.email || "—"}</span>
-                      </a>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-[#0B1E3B]/80 border border-[var(--border-default)] space-y-1 md:col-span-2">
-                      <span className="text-[10px] font-bold uppercase text-[var(--text-secondary)] block">
-                        Submission Timestamp
-                      </span>
-                      <p className="font-mono text-xs text-slate-300">
-                        {selectedVendor.created_at
-                          ? new Date(selectedVendor.created_at).toLocaleString("en-US", {
-                              dateStyle: "full",
-                              timeStyle: "medium"
-                            })
-                          : "—"}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Status update controls */}
-                  <div className="pt-4 border-t border-[var(--border-default)] space-y-2">
-                    <label className="block text-[10px] uppercase font-bold text-[var(--text-secondary)]">
-                      Update Submission Status
-                    </label>
-                    <div className="flex flex-wrap gap-2">
-                      {["New", "Contacted", "In Review", "Approved", "Archived"].map((st) => (
-                        <button
-                          key={st}
-                          disabled={updatingStatus}
-                          onClick={() => handleUpdateVendorStatus(selectedVendor.id, st)}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                            selectedVendor.status === st
-                              ? "bg-[var(--action-primary)] text-[#0B1E3B] shadow-sm font-black"
-                              : "border border-[var(--border-default)] bg-[#0B1E3B] text-slate-300 hover:text-white hover:border-slate-500"
-                          }`}
+            {paginatedReviewListings.length === 0 ? (
+              <div className="p-12 rounded-xl bg-[var(--surface-raised)]/30 border border-[var(--border-default)] text-center text-slate-400 space-y-2">
+                <MdiIcon name="check-decagram-outline" className="text-4xl block mx-auto text-slate-500" />
+                <p className="text-sm font-bold text-white">No listings match this review filter.</p>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Completed vendor onboarding forms appear here automatically as soon as the vendor submits.
+                </p>
+              </div>
+            ) : (
+              <div className="bg-[var(--surface-raised)]/40 border border-[var(--border-default)] rounded-xl overflow-hidden shadow-xl">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-[#0B1E3B]/90 text-[10px] font-bold text-[var(--text-secondary)] uppercase tracking-wider border-b border-[var(--border-default)]">
+                      <tr>
+                        <th className="px-5 py-3.5">Listing Title</th>
+                        <th className="px-5 py-3.5">Category</th>
+                        <th className="px-5 py-3.5">Vendor / Company</th>
+                        <th className="px-5 py-3.5">Rate</th>
+                        <th className="px-5 py-3.5">State</th>
+                        <th className="px-5 py-3.5">Updated</th>
+                        <th className="px-5 py-3.5 text-right">Review</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-default)] text-[var(--text-secondary)]">
+                      {paginatedReviewListings.map((item) => (
+                        <tr
+                          key={item.id}
+                          onClick={() => setSelectedReviewListing(item)}
+                          className="hover:bg-white/[0.04] cursor-pointer"
                         >
-                          {st}
-                        </button>
+                          <td className="px-5 py-4 font-bold text-white">
+                            <div>{item.title}</div>
+                            <div className="text-[10px] font-mono text-slate-400">{item.id}</div>
+                          </td>
+                          <td className="px-5 py-4">{item.media_type}</td>
+                          <td className="px-5 py-4 text-slate-200">{item.owner_company}</td>
+                          <td className="px-5 py-4 font-mono text-white">{item.price_band}</td>
+                          <td className="px-5 py-4">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-white/10 text-white">
+                              {item.state}
+                            </span>
+                          </td>
+                          <td className="px-5 py-4 font-mono text-[11px]">
+                            {item.updated_at || item.created_at
+                              ? new Date(item.updated_at || item.created_at).toLocaleDateString("en-IN")
+                              : "—"}
+                          </td>
+                          <td className="px-5 py-4 text-right" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedReviewListing(item)}
+                              className="px-3 py-1.5 rounded-lg bg-[#FF5A1F] text-[#0B1E3B] text-xs font-bold cursor-pointer hover:bg-[#FF7340]"
+                            >
+                              Inspect & Moderate
+                            </button>
+                          </td>
+                        </tr>
                       ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {reviewTotalPages > 1 && (
+                  <div className="flex items-center justify-between px-5 py-3 border-t border-[var(--border-default)] bg-[#0B1E3B]/70 text-xs text-slate-300">
+                    <span>
+                      Page {safeReviewPage} of {reviewTotalPages} ({filteredReviewListings.length} listings)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={safeReviewPage <= 1}
+                        onClick={() => setReviewPage((p) => Math.max(1, p - 1))}
+                        className="px-3 py-1 rounded border border-[var(--border-default)] disabled:opacity-40 cursor-pointer"
+                      >
+                        Prev
+                      </button>
+                      <button
+                        type="button"
+                        disabled={safeReviewPage >= reviewTotalPages}
+                        onClick={() => setReviewPage((p) => Math.min(reviewTotalPages, p + 1))}
+                        className="px-3 py-1 rounded border border-[var(--border-default)] disabled:opacity-40 cursor-pointer"
+                      >
+                        Next
+                      </button>
                     </div>
                   </div>
-
-                  {/* Actions Footer */}
-                  <div className="flex justify-between items-center pt-2">
-                    <button
-                      onClick={() => handleDeleteVendor(selectedVendor.id)}
-                      className="text-xs text-red-400 hover:text-red-300 hover:underline font-bold flex items-center gap-1 cursor-pointer"
-                    >
-                      <MdiIcon name="trash-can-outline" /> Remove Submission
-                    </button>
-
-                    <button
-                      onClick={() => setSelectedVendor(null)}
-                      className="px-5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition-colors cursor-pointer"
-                    >
-                      Done
-                    </button>
-                  </div>
-                </div>
+                )}
               </div>
             )}
           </div>
@@ -1548,14 +2053,13 @@ export default function AdminPage() {
                         <span className="font-bold text-[var(--text-secondary)] block">Target Asset Placements:</span>
                         <span className="text-white font-semibold">{selectedEnquiry.listingTitle}</span>
                       </div>
-                      <div>
-                        <span className="font-bold text-[var(--text-secondary)] block">Brand Demander:</span>
-                        <span className="text-white font-semibold">{selectedEnquiry.brandName} ({selectedEnquiry.brandCompany})</span>
-                      </div>
-                      <div>
-                        <span className="font-bold text-[var(--text-secondary)] block">Contact Phone:</span>
-                        <span className="text-white font-mono font-semibold">{selectedEnquiry.brandPhone} | {selectedEnquiry.brandEmail}</span>
-                      </div>
+                      <AdminContactBlock
+                        name={selectedEnquiry.brandName || selectedEnquiry.userName}
+                        email={selectedEnquiry.brandEmail || selectedEnquiry.userEmail}
+                        phone={selectedEnquiry.brandPhone || selectedEnquiry.userPhone}
+                        company={selectedEnquiry.brandCompany || selectedEnquiry.userCompany}
+                        companyLabel="Company / Brand"
+                      />
                       <div className="p-3 bg-[var(--surface-canvas)] rounded-lg border border-[var(--border-default)]">
                         <span className="font-bold text-[var(--text-secondary)] block mb-1">Proposal message:</span>
                         <p className="italic text-[var(--text-secondary)] leading-relaxed">&ldquo;{selectedEnquiry.message}&rdquo;</p>
@@ -1723,7 +2227,14 @@ export default function AdminPage() {
                             </button>
                           </form>
                         ) : (
-                          <div className="flex justify-end gap-3 w-full">
+                          <div className="flex flex-wrap justify-end gap-3 w-full">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedReviewListing(item)}
+                              className="rounded-lg border border-[var(--border-default)] bg-[#0B1E3B] text-white hover:border-[#FF5A1F] px-3 py-2 text-xs font-bold cursor-pointer"
+                            >
+                              Inspect / Edit
+                            </button>
                             {item.state !== "published" && (
                               <ShinyButton
                                 onClick={() => handlePublishListing(item.id)}
@@ -2019,6 +2530,45 @@ export default function AdminPage() {
         )}
 
       </main>
+
+      <VendorListingReviewModal
+        key={selectedReviewListing?.id || "closed-review"}
+        listing={selectedReviewListing}
+        notice={actionNotice}
+        busy={reviewBusy}
+        onClose={() => setSelectedReviewListing(null)}
+        onSaveDetails={handleSaveListingDetails}
+        onMarkUnderReview={handleMarkUnderReview}
+        onRequestChanges={handleRequestListingChanges}
+        onPublish={handlePublishListing}
+        onReject={handleRejectListingWithReason}
+        onRetryNotification={async (listingId) => {
+          setReviewBusy(true);
+          setActionNotice(null);
+          try {
+            const res = await fetch("/api/admin", {
+              method: "POST",
+              headers: getAuthHeaders(),
+              credentials: "include",
+              body: JSON.stringify({ action: "resend-listing-notification", id: listingId }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+              setActionNotice({
+                type: data.notification?.sent ? "success" : "warning",
+                message: data.message || "Notification email processed.",
+              });
+            } else {
+              setActionNotice({
+                type: "error",
+                message: data.error || "Failed to retry notification email.",
+              });
+            }
+          } finally {
+            setReviewBusy(false);
+          }
+        }}
+      />
     </div>
   );
 }
