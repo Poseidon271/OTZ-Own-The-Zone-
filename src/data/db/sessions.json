@@ -155,5 +155,50 @@
     "ip": "127.0.0.1",
     "created_at": "2026-09-26T11:14:22.867Z",
     "updated_at": "2026-09-26T11:15:06.725Z"
+  },
+  {
+    "id": "ses-64hblob5v",
+    "user_id": "use-icl4jvytm",
+    "token": "session_03ac2351fd0dfcbf1906d56d755f9b9b7078896d731bb248e3c06dd1d805bb6f",
+    "expires_at": "2027-01-13T19:16:40.826Z",
+    "revoked_at": "2026-12-14T19:18:00.563Z",
+    "created_at": "2026-12-14T19:16:40.826Z",
+    "updated_at": "2026-12-14T19:18:00.565Z"
+  },
+  {
+    "id": "ses-9wlzqxmf6",
+    "user_id": "use-qvp87vqed",
+    "token": "session_3c45318d02bf6cfee2ca17c160f38e5b29381810305984907fb31044e247b036",
+    "expires_at": "2027-01-13T19:41:34.587Z",
+    "revoked_at": "2026-12-14T19:42:31.246Z",
+    "created_at": "2026-12-14T19:41:34.588Z",
+    "updated_at": "2026-12-14T19:42:31.247Z"
+  },
+  {
+    "id": "ses-53ecv0es6",
+    "user_id": "use-qqjos8u84",
+    "token": "session_347fa2f43439d71f5e91acea158ecb4a783e04810f787ef89f61127cfed250c5",
+    "expires_at": "2027-01-13T19:46:32.153Z",
+    "revoked_at": "2026-12-14T19:47:14.247Z",
+    "created_at": "2026-12-14T19:46:32.154Z",
+    "updated_at": "2026-12-14T19:47:14.248Z"
+  },
+  {
+    "id": "ses-ghws5a5vi",
+    "user_id": "use-8tmjh5wto",
+    "token": "session_773acc32d96ffc7d82be1984260ba2409bd4168980c46df43708b079a1666cc4",
+    "expires_at": "2027-01-13T20:11:13.051Z",
+    "revoked_at": "2026-12-14T20:12:56.157Z",
+    "created_at": "2026-12-14T20:11:13.052Z",
+    "updated_at": "2026-12-14T20:12:56.159Z"
+  },
+  {
+    "id": "ses-qf5prdegc",
+    "user_id": "use-00m06xudt",
+    "token": "session_7516d77a7e2d3afc2928ffb1dc3b545e09e58b3688b215d181d15b00aa0bf411",
+    "expires_at": "2027-01-14T09:23:21.897Z",
+    "revoked_at": "2026-12-15T09:26:16.252Z",
+    "created_at": "2026-12-15T09:23:21.898Z",
+    "updated_at": "2026-12-15T09:26:16.253Z"
   }
 ]

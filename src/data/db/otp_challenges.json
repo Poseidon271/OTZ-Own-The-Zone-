@@ -116,5 +116,76 @@
     "consumed_at": "2026-10-09T20:22:23.084Z",
     "created_at": "2026-10-09T20:22:09.354Z",
     "updated_at": "2026-10-09T20:22:23.084Z"
+  },
+  {
+    "id": "otp-8rp5nxfqz",
+    "user_id": "use-icl4jvytm",
+    "phone": "8989898921",
+    "code": "231276",
+    "purpose": "registration",
+    "attempts": 0,
+    "expires_at": "2026-12-14T19:21:26.833Z",
+    "consumed_at": "2026-12-14T19:16:40.817Z",
+    "created_at": "2026-12-14T19:16:26.834Z",
+    "updated_at": "2026-12-14T19:16:40.819Z"
+  },
+  {
+    "id": "otp-mf4rnfy55",
+    "user_id": "use-qvp87vqed",
+    "phone": "9999999876",
+    "code": "810291",
+    "purpose": "registration",
+    "attempts": 0,
+    "expires_at": "2026-12-14T19:46:24.262Z",
+    "consumed_at": "2026-12-14T19:41:34.582Z",
+    "created_at": "2026-12-14T19:41:24.262Z",
+    "updated_at": "2026-12-14T19:41:34.583Z"
+  },
+  {
+    "id": "otp-g78bd8nxl",
+    "user_id": "use-qqjos8u84",
+    "phone": "9999996876",
+    "code": "353299",
+    "purpose": "registration",
+    "attempts": 0,
+    "expires_at": "2026-12-14T19:51:23.886Z",
+    "consumed_at": "2026-12-14T19:46:32.149Z",
+    "created_at": "2026-12-14T19:46:23.886Z",
+    "updated_at": "2026-12-14T19:46:32.149Z"
+  },
+  {
+    "id": "otp-9vzk9vrzc",
+    "user_id": "use-8tmjh5wto",
+    "phone": "9999987654",
+    "code": "154691",
+    "purpose": "registration",
+    "attempts": 0,
+    "expires_at": "2026-12-14T20:16:05.394Z",
+    "consumed_at": "2026-12-14T20:11:13.046Z",
+    "created_at": "2026-12-14T20:11:05.394Z",
+    "updated_at": "2026-12-14T20:11:13.047Z"
+  },
+  {
+    "id": "otp-0m4c6i2rj",
+    "user_id": "use-5f84wp064",
+    "phone": "8765432190",
+    "code": "481898",
+    "purpose": "registration",
+    "attempts": 0,
+    "expires_at": "2026-12-15T08:35:54.868Z",
+    "consumed_at": null,
+    "created_at": "2026-12-15T08:30:54.869Z"
+  },
+  {
+    "id": "otp-n522i1x2t",
+    "user_id": "use-00m06xudt",
+    "phone": "7654321980",
+    "code": "528978",
+    "purpose": "registration",
+    "attempts": 0,
+    "expires_at": "2026-12-15T09:28:12.781Z",
+    "consumed_at": "2026-12-15T09:23:21.892Z",
+    "created_at": "2026-12-15T09:23:12.782Z",
+    "updated_at": "2026-12-15T09:23:21.893Z"
   }
 ]

@@ -300,5 +300,29 @@
     },
     "timestamp": "2026-10-01T14:08:35.390Z",
     "created_at": "2026-10-01T14:08:35.391Z"
+  },
+  {
+    "id": "aud-klc4t9i6v",
+    "actor_id": "00000000-0000-4000-8000-000000000123",
+    "action": "submit_host_listing",
+    "entity": "listings",
+    "entity_id": "lst-e68c3ecea8b3",
+    "before": null,
+    "after": "lst-e68c3ecea8b3",
+    "timestamp": "2026-12-14T19:59:27.443Z",
+    "created_at": "2026-12-14T19:59:27.443Z"
+  },
+  {
+    "id": "aud-je120497j",
+    "actor_id": "use-8tmjh5wto",
+    "action": "request_account_deletion",
+    "entity": "accounts",
+    "after": {
+      "id": "acc-xdngmtokp",
+      "state": "suspended",
+      "delete_requested_at": "2026-12-14T20:12:56.157Z"
+    },
+    "timestamp": "2026-12-14T20:12:56.157Z",
+    "created_at": "2026-12-14T20:12:56.162Z"
   }
 ]

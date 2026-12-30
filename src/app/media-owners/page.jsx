@@ -651,14 +651,31 @@ export default function MediaOwnersLandingPage() {
                   50+ sites or custom CMS network? Bulk CSV ingestion and dedicated key account management.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleOpenOnboarding}
-                className="w-full border border-emerald-400/40 text-emerald-400 hover:bg-emerald-400/10 font-display font-bold text-xs uppercase tracking-wider rounded h-[46px] flex items-center justify-center gap-2 cursor-pointer transition-all"
+              <a
+                href={`mailto:otz.ownthezone@gmail.com?subject=${encodeURIComponent(
+                  "OTZ — Enterprise & Media Partnership Enquiry"
+                )}&body=${encodeURIComponent(
+                  [
+                    "Hello OTZ Partnerships Team,",
+                    "",
+                    "I am interested in discussing an enterprise or media network partnership with OTZ.",
+                    "",
+                    "I would like to learn more about your institutional partnerships, bulk listing options, and dedicated account management.",
+                    "",
+                    "Please get in touch with me to discuss the next steps.",
+                    "",
+                    "Regards,",
+                    "[Your Name]",
+                    "[Company / Media Network]",
+                    "[Contact Number]",
+                  ].join("\n")
+                )}`}
+                aria-label="Talk to Partnerships Team via email"
+                className="w-full border border-emerald-400/40 text-emerald-400 hover:bg-emerald-400/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 font-display font-bold text-xs uppercase tracking-wider rounded h-[46px] flex items-center justify-center gap-2 cursor-pointer transition-all"
               >
                 <span>TALK TO PARTNERSHIPS TEAM</span>
                 <MdiIcon name="account-group-outline" />
-              </button>
+              </a>
             </div>
           </div>
         </section>

@@ -137,7 +137,7 @@ export async function POST(request) {
         console.error("Email existence check failed:", err?.message || err);
         return NextResponse.json(
           { error: "Unable to verify email status. Please try again." },
-          { status: 500 }
+          { status: 503 }
         );
       }
 

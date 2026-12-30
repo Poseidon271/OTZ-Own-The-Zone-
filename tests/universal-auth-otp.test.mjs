@@ -869,3 +869,86 @@ test("15. LeadPopup Inquiry Details Saved modal hides Verify Email CTA for authe
   assert.ok(authRouteSrc.includes("brandPayload.user_id = authenticatedUserId;"));
   assert.ok(authRouteSrc.includes("vendorPayload.user_id = authenticatedUserId;"));
 });
+
+test("16. Email status check failure (paused/unreachable Supabase) fails closed with 503 and does not issue OTP; verified Resend domain allows customer recipients", async () => {
+  resetAll();
+  const prevAdminSb = globalThis.__MOCK_ADMIN_SB__;
+
+  // 1. Simulate Supabase fetch failure during checkEmailAccountExists
+  globalThis.__MOCK_ADMIN_SB__ = {
+    rpc: async () => ({ data: null, error: { message: "TypeError: fetch failed" } }),
+    from: () => ({
+      select: () => ({
+        ilike: () => ({
+          limit: () => ({
+            maybeSingle: async () => {
+              throw new TypeError("fetch failed");
+            },
+          }),
+        }),
+      }),
+    }),
+  };
+
+  try {
+    const res = await POST(
+      makeReq({ action: "start-email-auth", email: "customer@example.com", role: "brand" })
+    );
+    assert.equal(res.status, 503);
+    const body = await res.json();
+    assert.equal(body.error, "Unable to verify email status. Please try again.");
+    assert.equal("accountExists" in body, false);
+    assert.equal(otpRows.length, 0);
+    assert.equal(sentEmails.length, 0);
+  } finally {
+    globalThis.__MOCK_ADMIN_SB__ = prevAdminSb;
+  }
+
+  // 2. Verified custom domain EMAIL_FROM (mail.ownthezone.in) + RESEND_API_KEY delivers to arbitrary customer email
+  resetAll();
+  const prevKey = process.env.RESEND_API_KEY;
+  const prevFrom = process.env.EMAIL_FROM;
+  const prevReplyTo = process.env.EMAIL_REPLY_TO;
+  const prevEndpoint = process.env.OTZ_TEST_RESEND_ENDPOINT;
+  const prevFetch = globalThis.fetch;
+
+  let capturedPayload = null;
+  process.env.RESEND_API_KEY = "re_test_verified_key";
+  process.env.EMAIL_FROM = "OTZ <no-reply@mail.ownthezone.in>";
+  process.env.EMAIL_REPLY_TO = "support@ownthezone.in";
+  delete process.env.OTZ_TEST_RESEND_ENDPOINT;
+  setEmailTransportForTests(null);
+
+  globalThis.fetch = async (_url, init) => {
+    capturedPayload = JSON.parse(init.body);
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return { id: "resend-msg-verified-1" };
+      },
+    };
+  };
+
+  try {
+    const okRes = await POST(
+      makeReq({ action: "start-email-auth", email: "arbitrary.customer@company.com", role: "brand" })
+    );
+    assert.equal(okRes.status, 200);
+    const okBody = await okRes.json();
+    assert.equal(okBody.nextStep, "otp");
+    assert.equal(capturedPayload.from, "OTZ <no-reply@mail.ownthezone.in>");
+    assert.equal(capturedPayload.reply_to, "support@ownthezone.in");
+    assert.deepEqual(capturedPayload.to, ["arbitrary.customer@company.com"]);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = prevKey;
+    if (prevFrom === undefined) delete process.env.EMAIL_FROM;
+    else process.env.EMAIL_FROM = prevFrom;
+    if (prevReplyTo === undefined) delete process.env.EMAIL_REPLY_TO;
+    else process.env.EMAIL_REPLY_TO = prevReplyTo;
+    if (prevEndpoint === undefined) delete process.env.OTZ_TEST_RESEND_ENDPOINT;
+    else process.env.OTZ_TEST_RESEND_ENDPOINT = prevEndpoint;
+  }
+});
